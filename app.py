@@ -104,6 +104,20 @@ def get_gspread_client():
 DRIVE_IMAGES_FOLDER_ID = st.secrets["drive_images_folder_id"]
 DRIVE_SHEETS_FOLDER_ID = st.secrets["drive_sheets_folder_id"]
 
+# 追加画像（2026-12-26 追加）：共有ドライブ「Caption生成」の Caption_1〜120.png を
+# annotation フォルダ内の「Caption生成_images」にコピーしたもの（元フォルダはサービス
+# アカウントから見えないため）。既存320枚とは別フォルダ・別シートで扱う。
+DRIVE_ADD_IMAGES_FOLDER_ID = st.secrets.get(
+    "drive_add_images_folder_id", "1SOEbUJeDGnu2DAbjSdDFoV-HQfR8h8fk"
+)
+ADD_SET_LABEL = "追加画像 (Caption生成)"
+# 追加画像の読影は「<アノテーター名>_add」のシートに保存する（例: GT → GT_add）。
+# 既存の GT シートとは混ざらない。
+ADD_SHEET_SUFFIX = "_add"
+
+def is_added_image(name):
+    return name.startswith("Caption_")
+
 # キャプション比較レポート（compare_v5_19_retest_Recall）で使った40サンプル。
 # サイドバーのトグルで「この40枚のみ / 全画像」を切り替える。
 SUBSET_40 = {
@@ -121,15 +135,23 @@ SUBSET_40 = {
 # ─── Google Drive: list & fetch images ───────────────────────
 
 @st.cache_data(ttl=300)
-def get_image_list():
+def get_image_list(folder_id=None):
     """List image files in the Google Drive folder, sorted by name."""
+    folder_id = folder_id or DRIVE_IMAGES_FOLDER_ID
     service = get_drive_service()
-    query = f"'{DRIVE_IMAGES_FOLDER_ID}' in parents and mimeType contains 'image/' and trashed=false"
+    query = f"'{folder_id}' in parents and mimeType contains 'image/' and trashed=false"
     results = service.files().list(
         q=query, fields="files(id,name)", orderBy="name", pageSize=1000,
         supportsAllDrives=True, includeItemsFromAllDrives=True,
     ).execute()
-    return [(f["name"], f["id"]) for f in results.get("files", [])]
+    files = [(f["name"], f["id"]) for f in results.get("files", [])]
+    if folder_id == DRIVE_ADD_IMAGES_FOLDER_ID:
+        # Caption_1, Caption_2, … Caption_120 の数字順に並べる（名前順だと 1,10,100,… になる）
+        def _num(item):
+            digits = "".join(ch for ch in item[0] if ch.isdigit())
+            return (int(digits) if digits else 0, item[0])
+        files.sort(key=_num)
+    return files
 
 # 表示用に縮小してからキャッシュする。
 # 元画像は 1536x768 のPNGで平均782KB。サイドバー表示では 1024px 幅あれば
@@ -248,7 +270,8 @@ def list_annotators():
         # 旧形式（v2_ なし）は列構造が違い現行アプリでは扱えないため出さない。
         if name.startswith(SHEET_PREFIX):
             who = name[len(SHEET_PREFIX):].strip()
-            if who:
+            # 追加画像用の「<名前>_add」は画像セットで自動的に切り替えるので一覧に出さない
+            if who and not who.endswith(ADD_SHEET_SUFFIX):
                 names.add(who)
     return sorted(names)
 
@@ -689,7 +712,7 @@ def generate_auto_json(data):
 # ─── Findings definitions ────────────────────────────────────
 
 FOVEA_CATEGORIES = {
-    "VRI":              ["PVD", "ERM", "VMT", "VH"],
+    "VRI":              ["PVD", "ERM", "VMT"],
     "Intraretinal-1":   ["IRF", "hemorrhage", "retinal thickening", "tractional thickening"],
     "Intraretinal-2":   ["inner thinning", "hyperreflective foci", "hard exudates"],
     "Outer retina-1":   ["SRF", "subretinal hemorrhage", "PED"],
@@ -697,7 +720,7 @@ FOVEA_CATEGORIES = {
 }
 
 EXTRAFOVEA_CATEGORIES = {
-    "VRI":              ["PVD", "ERM", "VMT", "VH"],
+    "VRI":              ["PVD", "ERM", "VMT"],
     "Intraretinal-1":   ["IRF", "hemorrhage", "retinal thickening", "tractional thickening"],
     "Intraretinal-2":   ["inner thinning", "hyperreflective foci", "hard exudates"],
     "Outer retina-1":   ["SRF", "subretinal hemorrhage", "PED"],
@@ -707,8 +730,10 @@ EXTRAFOVEA_CATEGORIES = {
 
 # 部位（fovea/extrafovea）を区別しない統合カテゴリ（Choroid を含む上位集合）。
 # 保存時はこの1セットを従来の "Fovea (<500um)" キーに入れて、既存の列構造・過去データを壊さない。
+# VH（vitreous hemorrhage）は 2026-12-26 に選択肢から外した（ユーザー指示）。
+# 既存GTには VH の記録が0件で、過去データの表示用に FULLSPELL の "VH" は残している。
 FINDING_CATEGORIES = {
-    "VRI":              ["PVD", "ERM", "VMT", "VH"],
+    "VRI":              ["PVD", "ERM", "VMT"],
     "Intraretinal-1":   ["IRF", "hemorrhage", "retinal thickening", "tractional thickening"],
     "Intraretinal-2":   ["inner thinning", "hyperreflective foci", "hard exudates"],
     "Outer retina-1":   ["SRF", "subretinal hemorrhage", "PED"],
@@ -775,14 +800,38 @@ if not images_info:
 # - 40 subset : キャプション比較で使った40枚のみ
 # - All except 40 : 全画像から上記40枚を除いた残り
 # - All images : Driveの全画像
+# 追加120枚だけを表示するモードを、ボタン1つで切り替えられるようにする（2026-12-26）。
+# on_click でラジオの値（session_state["image_set"]）を書き換える（ウィジェット生成前に走る）。
+def _set_image_set(value):
+    st.session_state["image_set"] = value
+
+# 既定は All images。index= と session_state の併用は警告になるので、初期値はここで入れる。
+if "image_set" not in st.session_state:
+    st.session_state["image_set"] = "All images"
+
+if st.session_state.get("image_set") == ADD_SET_LABEL:
+    st.sidebar.button("↩ すべて（既存320枚）に戻す", key="btn_show_all",
+                      on_click=_set_image_set, args=("All images",),
+                      use_container_width=True)
+else:
+    st.sidebar.button("🆕 追加120枚のみ表示", key="btn_show_add", type="primary",
+                      on_click=_set_image_set, args=(ADD_SET_LABEL,),
+                      use_container_width=True)
+
 image_set = st.sidebar.radio(
     "Image set",
-    ["40 subset", "All except 40", "All images"],
-    index=2,
+    ["40 subset", "All except 40", "All images", ADD_SET_LABEL],
     key="image_set",
-    help="40 subset=対象40枚のみ／All except 40=全画像から40枚を除いた残り／All images=Drive全画像。",
+    help="40 subset=対象40枚のみ／All except 40=全画像から40枚を除いた残り／All images=既存320枚／"
+         "追加画像=Caption生成の120枚（保存先は「<アノテーター名>_add」のシート）。",
 )
-if image_set == "40 subset":
+IS_ADD_SET = image_set == ADD_SET_LABEL
+if IS_ADD_SET:
+    images_info = get_image_list(DRIVE_ADD_IMAGES_FOLDER_ID)
+    if not images_info:
+        st.error("追加画像フォルダに画像が見つかりません。")
+        st.stop()
+elif image_set == "40 subset":
     filtered = [(n, i) for (n, i) in images_info if n in SUBSET_40]
     if filtered:
         images_info = filtered
@@ -798,7 +847,8 @@ elif image_set == "All except 40":
 images = [name for name, _ in images_info]
 image_ids = {name: fid for name, fid in images_info}
 total = len(images)
-_set_label = {"40 subset": "40枚のみ", "All except 40": "40枚を除く残り", "All images": "全画像"}[image_set]
+_set_label = {"40 subset": "40枚のみ", "All except 40": "40枚を除く残り", "All images": "全画像",
+              ADD_SET_LABEL: "追加画像"}[image_set]
 st.sidebar.caption(f"{_set_label}: {total} 枚")
 
 # ─── Sidebar: image + navigation (fixed, doesn't scroll with main) ───
@@ -929,6 +979,21 @@ if not annotator:
     st.warning("Create an annotator in the sidebar to start.")
     st.stop()
 
+if IS_ADD_SET:
+    # 追加画像は「<名前>_add」のシートに保存し、既存シートと混ぜない
+    annotator = f"{annotator}{ADD_SHEET_SUFFIX}"
+    st.sidebar.markdown(
+        f"<div style='background:#d9480f;color:#fff;padding:4px 8px;border-radius:6px;"
+        f"font-weight:600;'>追加画像モード：保存先 {_sheet_name(annotator)}</div>",
+        unsafe_allow_html=True,
+    )
+    if not _find_sheet_files(_sheet_name(annotator)):
+        st.warning(f"追加画像用のシート「{_sheet_name(annotator)}」がまだありません。")
+        if st.button(f"「{_sheet_name(annotator)}」を作成する", key="create_add_sheet_btn"):
+            create_annotator_sheet(annotator)
+            st.rerun()
+        st.stop()
+
 # ─── Quality での絞り込み ─────────────────────────────────────
 # Poor（unusable）と判定した画像だけを見返せるようにする。ラベル定義を
 # 変更したため、過去に poor を付けた画像の再判定に使う。
@@ -1036,13 +1101,19 @@ current = images[idx]
 st.session_state["_last_image"] = current
 K = f"{current}__{annotator}__"
 
-done_count = len(st.session_state[done_key])
+done_count = sum(1 for n in images if n in st.session_state[done_key])
 status = "✅" if current in st.session_state[done_key] else "⬜"
 st.sidebar.markdown(f"{status} **{idx+1}/{total}** `{current}` (done: {done_count})")
 
 # Show image from Drive (in sidebar — stays visible while scrolling right side)
 try:
     img_bytes = download_image(image_ids[current])
+    if is_added_image(current):
+        st.sidebar.markdown(
+            "<div style='background:#d9480f;color:#fff;text-align:center;padding:3px;"
+            "border-radius:6px;font-weight:700;'>追加画像（Caption生成）</div>",
+            unsafe_allow_html=True,
+        )
     st.sidebar.image(img_bytes, use_container_width=True)
 except Exception as e:
     st.sidebar.error(f"Failed to load image: {e}")
@@ -1056,7 +1127,7 @@ saved = load_annotation(current, annotator)
 # 起動直後のクラッシュ対策として埋め込みを廃止する。
 st.markdown(f"""
 <div class="mobile-oct-image" id="mobile-oct-image">
-    <div class="mobile-oct-info">{status} {idx+1}/{total} &mdash; {current} (done: {done_count})</div>
+    <div class="mobile-oct-info">{status} {idx+1}/{total} &mdash; {"【追加画像】" if is_added_image(current) else ""}{current} (done: {done_count})</div>
 </div>
 """, unsafe_allow_html=True)
 
