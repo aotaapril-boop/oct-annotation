@@ -850,6 +850,11 @@ if not images_info:
 def _set_image_set(value):
     st.session_state["image_set"] = value
 
+# 画像はサイドバーのいちばん上に出す（2026-12-26）。以前は操作ボタンの下にあり、
+# ノートPCの画面だとスクロールしないと見えなかった。st.sidebar.container() で
+# 先に場所だけ確保し、画像が決まったあと（下の方）で中身を入れる。
+_img_slot = st.sidebar.container()
+
 # 既定は All images。index= と session_state の併用は警告になるので、初期値はここで入れる。
 if "image_set" not in st.session_state:
     st.session_state["image_set"] = "All images"
@@ -1148,20 +1153,20 @@ K = f"{current}__{annotator}__"
 
 done_count = sum(1 for n in images if n in st.session_state[done_key])
 status = "✅" if current in st.session_state[done_key] else "⬜"
-st.sidebar.markdown(f"{status} **{idx+1}/{total}** `{current}` (done: {done_count})")
+_img_slot.markdown(f"{status} **{idx+1}/{total}** `{current}` (done: {done_count})")
 
 # Show image from Drive (in sidebar — stays visible while scrolling right side)
 try:
     img_bytes = download_image(image_ids[current])
     if is_added_image(current):
-        st.sidebar.markdown(
+        _img_slot.markdown(
             "<div style='background:#d9480f;color:#fff;text-align:center;padding:3px;"
             "border-radius:6px;font-weight:700;'>追加画像（Caption生成）</div>",
             unsafe_allow_html=True,
         )
-    st.sidebar.image(img_bytes, use_container_width=True)
+    _img_slot.image(img_bytes, use_container_width=True)
 except Exception as e:
-    st.sidebar.error(f"Failed to load image: {e}")
+    _img_slot.error(f"Failed to load image: {e}")
 
 # Load saved annotation (from session cache — no API call per image)
 saved = load_annotation(current, annotator)
