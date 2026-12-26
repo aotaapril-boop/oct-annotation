@@ -66,14 +66,32 @@ st.markdown(f"""
 .oct-sb-dragging [data-testid="stSidebar"] {{ transition: none !important; }}
 .block-container {{ padding-top: 2.5rem; padding-bottom: 0rem; }}
 h3 {{ margin-top: 0.2rem; margin-bottom: 0.1rem; font-size: 1.05rem; }}
-hr {{ margin-top: 0.2rem; margin-bottom: 0.2rem; }}
+hr {{ margin-top: 0.2rem !important; margin-bottom: 0.2rem !important; }}
 [data-testid="stCheckbox"] {{ margin-bottom: -0.8rem; }}
+/* Options of one category (see option_grid). The number of columns follows the
+   panel width, so a label is never cut to "h..." when the image is made wider. */
+[class*="st-key-optgrid_"] {{
+    display: grid !important; gap: 0.4rem 0.6rem !important;
+    grid-template-columns: repeat(auto-fill, minmax(min(var(--opt-w), 100%), 1fr));
+}}
+[class*="st-key-optgrid_short_"] {{ --opt-w: 90px; }}
+[class*="st-key-optgrid_long_"] {{ --opt-w: 160px; }}
+[class*="st-key-optgrid_"] > * {{ width: 100% !important; min-width: 0; }}
+[class*="st-key-optgrid_"] > :first-child {{ grid-column: 1 / -1; }}  /* category name */
+[class*="st-key-optgrid_"] [data-testid="stCheckbox"] {{ margin-bottom: 0; }}
+/* In a very narrow panel, option and button texts wrap instead of being cut. */
+[data-testid="stForm"] [data-testid="stMarkdownContainer"],
+[data-testid="stForm"] [data-testid="stMarkdownContainer"] p {{
+    white-space: normal; overflow: visible; overflow-wrap: anywhere;
+}}
 [data-testid="stRadio"] > div {{ margin-top: -0.5rem; }}
 .fovea-block {{ background-color: #f0f4ff; border-radius: 8px; padding: 0.5rem 0.8rem; margin-bottom: 0.3rem; }}
 .extrafovea-block {{ background-color: #fff8f0; border-radius: 8px; padding: 0.5rem 0.8rem; margin-bottom: 0.3rem; }}
 /* === Mobile only === */
 @media (min-width: 768px) {{
     .mobile-oct-image {{ display: none !important; }}
+    /* Streamlit leaves 5rem on each side; the form needs that room next to a wide image. */
+    .block-container {{ padding-left: 1.5rem; padding-right: 1.5rem; }}
 }}
 @media (max-width: 767px) {{
     #oct-sb-grip {{ display: none; }}
@@ -1271,36 +1289,32 @@ st.markdown(f"""
 # 送信ボタン（Auto Generate / Save / Save & Next）を押したときだけまとめて処理する。
 # 矛盾の解消・L2/L3の自動補正は、送信時に reconcile_annotation() で行う。
 annot_form = st.form(key=f"{K}form", clear_on_submit=False)
+def option_grid(title, size):
+    """見出しと、その下に選択肢を並べる枠を作る。
+    st.columns だと列数が固定で、画像を広げると選択肢の文字が「h…」のように切れるため、
+    列数がパネルの幅に合わせて変わる枠にする（並べ方は冒頭のCSSの optgrid）。
+    size: 短い選択肢だけなら "short"、長いものがあれば "long"（1列の最小幅が変わる）。
+    """
+    grid = st.container(key=f"optgrid_{size}_{title}")
+    grid.markdown(f"**{title}**")
+    return grid
+
 def render_category(label, categories, prefix, saved_data):
     st.markdown(f"### {label}")
     data = {}
+    grid = None
     for cat_name, cat_findings in categories.items():
-        if cat_name == "Intraretinal-1":
-            display = "**Intraretinal**"
-        elif cat_name == "Intraretinal-2":
-            display = ""
-        elif cat_name == "Outer retina-1":
-            display = "**Outer retina**"
-        elif cat_name == "Outer retina-2":
-            display = ""
-        else:
-            display = f"**{cat_name}**"
-
-        if cat_name not in ("Intraretinal-2", "Outer retina-2"):
+        # "-2" は直前の "-1" の続きなので、見出しを付けずに同じ枠へ並べる。
+        if not cat_name.endswith("-2"):
             st.markdown(
                 "<hr style='margin:0.1rem 0; border:none; border-top:1px solid #ddd;'>",
                 unsafe_allow_html=True,
             )
-        if cat_name == "Outer retina-1":
-            col_widths = [1.2, 1, 1.6, 1]
-        else:
-            col_widths = [1.2] + [1] * len(cat_findings)
-        cols = st.columns(col_widths)
-        cols[0].markdown(display)
+            grid = option_grid(cat_name.removesuffix("-1"), "short" if cat_name == "VRI" else "long")
         saved_cat = saved_data.get(cat_name, [])
         checked = []
         for fi, f in enumerate(cat_findings):
-            if cols[fi + 1].checkbox(f, value=(f in saved_cat), key=f"{K}{prefix}_{cat_name}_{fi}"):
+            if grid.checkbox(f, value=(f in saved_cat), key=f"{K}{prefix}_{cat_name}_{fi}"):
                 checked.append(f)
         data[cat_name] = checked
     return data
@@ -1396,11 +1410,10 @@ with annot_form:
 
     # Negative findings（フォーム内では常に表示。矛盾は送信時に自動解消）
     # key を付けない：Auto Generate の整合結果を value= で反映するため。
-    neg_cols = st.columns([1.2] + [1] * len(NEG_FINDINGS))
-    neg_cols[0].markdown("**Negative**")
+    neg_grid = option_grid("Negative", "short")
     neg_checked = []
     for i, n in enumerate(NEG_FINDINGS):
-        if neg_cols[i + 1].checkbox(n, key=_neg_key(i)):
+        if neg_grid.checkbox(n, key=_neg_key(i)):
             neg_checked.append(n)
 
     st.markdown("---")
