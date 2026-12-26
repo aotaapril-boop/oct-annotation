@@ -10,6 +10,9 @@ import json
 import io
 import base64
 import time
+import threading
+import ssl
+import socket
 from collections import Counter
 from datetime import datetime
 from google.oauth2.service_account import Credentials
@@ -93,9 +96,35 @@ def get_credentials():
     creds = Credentials.from_service_account_info(dict(info), scopes=SCOPES)
     return creds
 
-@st.cache_resource
+# Drive の service はスレッドごとに作る（2026-12-26 BrokenPipeError 対策）。
+# st.cache_resource で全セッション共有にすると、httplib2 の接続（スレッド非安全）を
+# 複数のセッションが同時に使ったり、切れた接続を使い回したりして
+# BrokenPipeError / ConnectionResetError で起動時に落ちることがあった。
+_drive_local = threading.local()
+
 def get_drive_service():
-    return gapi_build("drive", "v3", credentials=get_credentials())
+    svc = getattr(_drive_local, "service", None)
+    if svc is None:
+        svc = gapi_build("drive", "v3", credentials=get_credentials(), cache_discovery=False)
+        _drive_local.service = svc
+    return svc
+
+def _reset_drive_service():
+    _drive_local.service = None
+
+_CONN_ERRORS = (BrokenPipeError, ConnectionError, ssl.SSLError, socket.timeout, OSError)
+
+def drive_call(make_request, retries=3):
+    """Drive API を呼ぶ。接続が切れていたら service を作り直してやり直す。
+    make_request は service を受け取ってリクエストを返す関数。"""
+    for attempt in range(retries):
+        try:
+            return make_request(get_drive_service()).execute(num_retries=2)
+        except _CONN_ERRORS:
+            _reset_drive_service()
+            if attempt == retries - 1:
+                raise
+            time.sleep(1 + attempt)
 
 @st.cache_resource
 def get_gspread_client():
@@ -138,13 +167,17 @@ SUBSET_40 = {
 def get_image_list(folder_id=None):
     """List image files in the Google Drive folder, sorted by name."""
     folder_id = folder_id or DRIVE_IMAGES_FOLDER_ID
-    service = get_drive_service()
     query = f"'{folder_id}' in parents and mimeType contains 'image/' and trashed=false"
-    results = service.files().list(
-        q=query, fields="files(id,name)", orderBy="name", pageSize=1000,
-        supportsAllDrives=True, includeItemsFromAllDrives=True,
-    ).execute()
-    files = [(f["name"], f["id"]) for f in results.get("files", [])]
+    files, token = [], None
+    while True:
+        results = drive_call(lambda svc: svc.files().list(
+            q=query, fields="nextPageToken,files(id,name)", orderBy="name", pageSize=1000,
+            supportsAllDrives=True, includeItemsFromAllDrives=True, pageToken=token,
+        ))
+        files += [(f["name"], f["id"]) for f in results.get("files", [])]
+        token = results.get("nextPageToken")
+        if not token:
+            break
     if folder_id == DRIVE_ADD_IMAGES_FOLDER_ID:
         # Caption_1, Caption_2, … Caption_120 の数字順に並べる（名前順だと 1,10,100,… になる）
         def _num(item):
@@ -163,13 +196,21 @@ DISPLAY_JPEG_Q = 85
 @st.cache_data(ttl=3600, max_entries=12)
 def download_image(file_id):
     """Download from Drive, downscale to display size, cache as JPEG bytes."""
-    service = get_drive_service()
-    request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
-    buf = io.BytesIO()
-    downloader = MediaIoBaseDownload(buf, request)
-    done = False
-    while not done:
-        _, done = downloader.next_chunk()
+    for attempt in range(3):
+        try:
+            service = get_drive_service()
+            request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
+            buf = io.BytesIO()
+            downloader = MediaIoBaseDownload(buf, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk(num_retries=2)
+            break
+        except _CONN_ERRORS:
+            _reset_drive_service()
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt)
     buf.seek(0)
     try:
         im = Image.open(buf)
