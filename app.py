@@ -29,13 +29,13 @@ st.markdown(f"""
 <style>
 /* Sidebar width is driven by a CSS variable so it can be changed purely
    client-side (JS) without triggering a Streamlit rerun. Default 500px. */
-:root {{ --sb-w: 320px; --img-w: 480px; }}
-[data-testid="stSidebar"][aria-expanded="true"] {{
+:root {{ --sb-w: 500px; }}
+[data-testid="stSidebar"] {{
     min-width: var(--sb-w) !important;
     max-width: var(--sb-w) !important;
     width: var(--sb-w) !important;
 }}
-[data-testid="stSidebar"][aria-expanded="true"] > div:first-child {{
+[data-testid="stSidebar"] > div:first-child {{
     width: var(--sb-w) !important;
 }}
 .block-container {{ padding-top: 2.5rem; padding-bottom: 0rem; }}
@@ -45,64 +45,12 @@ hr {{ margin-top: 0.2rem; margin-bottom: 0.2rem; }}
 [data-testid="stRadio"] > div {{ margin-top: -0.5rem; }}
 .fovea-block {{ background-color: #f0f4ff; border-radius: 8px; padding: 0.5rem 0.8rem; margin-bottom: 0.3rem; }}
 .extrafovea-block {{ background-color: #fff8f0; border-radius: 8px; padding: 0.5rem 0.8rem; margin-bottom: 0.3rem; }}
-/* === 画像パネル（2026-12-26）：メイン画面の左に固定表示。幅は --img-w === */
-/* 画面に収まる幅に丸める（右側のフォームに最低 約430px 残す） */
-:root {{ --img-w-eff: min(var(--img-w), calc(100vw - var(--sb-w) - 500px)); }}
-body:not(:has([data-testid="stSidebar"][aria-expanded="true"])) {{
-    --img-w-eff: min(var(--img-w), calc(100vw - 500px));
-}}
-@media (min-width: 768px) {{
-    [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .oct-img-marker),
-    [data-testid="stVerticalBlock"]:has(> .element-container .oct-img-marker) {{
-        position: fixed !important;
-        top: 3.5rem; left: 1.5rem;
-        width: var(--img-w-eff) !important;
-        max-height: calc(100vh - 4rem);
-        overflow-y: auto; overflow-x: hidden;
-        z-index: 50;
-        background: var(--background-color, transparent);
-    }}
-    [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .oct-img-marker) img,
-    [data-testid="stVerticalBlock"]:has(> .element-container .oct-img-marker) img {{
-        width: 100% !important; height: auto !important; max-width: none !important;
-    }}
-    [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .oct-img-marker) [data-testid="stImage"],
-    [data-testid="stVerticalBlock"]:has(> .element-container .oct-img-marker) [data-testid="stImage"],
-    [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .oct-img-marker) [data-testid="stElementContainer"],
-    [data-testid="stVerticalBlock"]:has(> .element-container .oct-img-marker) .element-container,
-    [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .oct-img-marker) div:has(img),
-    [data-testid="stVerticalBlock"]:has(> .element-container .oct-img-marker) div:has(img) {{
-        width: 100% !important; max-width: none !important;
-    }}
-    body:has([data-testid="stSidebar"][aria-expanded="true"])
-    [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .oct-img-marker),
-    body:has([data-testid="stSidebar"][aria-expanded="true"])
-    [data-testid="stVerticalBlock"]:has(> .element-container .oct-img-marker) {{
-        left: calc(var(--sb-w) + 1.5rem);
-    }}
-    .block-container {{
-        padding-left: calc(var(--img-w-eff) + 3rem) !important;
-        padding-right: 1.5rem !important;
-        max-width: none !important;
-    }}
-}}
 /* === Mobile only === */
 @media (min-width: 768px) {{
     .mobile-oct-image {{ display: none !important; }}
 }}
 @media (max-width: 767px) {{
-    [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .oct-img-marker),
-    [data-testid="stVerticalBlock"]:has(> .element-container .oct-img-marker) {{
-        position: fixed !important;
-        top: 3rem; left: 0; width: 100vw !important;
-        z-index: 99998; background: #0e1117; gap: 0.2rem;
-    }}
-    [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .oct-img-marker) img,
-    [data-testid="stVerticalBlock"]:has(> .element-container .oct-img-marker) img {{
-        max-height: 28vh; object-fit: contain;
-    }}
-    .mobile-oct-image {{ display: none !important; }}
-    .mobile-oct-image-unused {{
+    .mobile-oct-image {{
         position: fixed !important;
         top: 3rem; left: 0; width: 100vw;
         z-index: 99999;
@@ -902,6 +850,10 @@ if not images_info:
 def _set_image_set(value):
     st.session_state["image_set"] = value
 
+# 画像はサイドバーのいちばん上に出す（2026-12-26）。以前は操作ボタンの下にあり、
+# ノートPCの画面だとスクロールしないと見えなかった。st.sidebar.container() で
+# 先に場所だけ確保し、画像が決まったあと（下の方）で中身を入れる。
+_img_slot = st.sidebar.container()
 
 # 既定は All images。index= と session_state の併用は警告になるので、初期値はここで入れる。
 if "image_set" not in st.session_state:
@@ -954,33 +906,81 @@ st.sidebar.caption(f"{_set_label}: {total} 枚")
 # 画像パネル幅：Streamlitのsliderだと動かすたびに全体がrerunし、フォーム再描画で
 # 重くなる＋"Bad message format"を誘発する。そこでrerunしない純クライアント側の
 # レンジ入力（components.htmlのiframe内でJS実行）にして、親ドキュメントの
-# CSS変数 --img-w（画像の幅）を直接書き換える（Pythonは一切走らない）。値はlocalStorageに保存。
+# CSS変数 --sb-w を直接書き換える（Pythonは一切走らない）。値はlocalStorageに保存。
 with st.sidebar:
-    st.markdown("**Image panel width**（画像の幅 300〜1400）")
+    st.markdown("**Image panel width**")
     components.html("""
     <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-family:sans-serif;">
-      <input id="imgw-range" type="range" min="300" max="1400" step="10" style="flex:1;min-width:0;" />
-      <span id="imgw-val" style="min-width:44px;text-align:right;font-weight:600;"></span>
+      <span>300</span>
+      <input id="sbw-range" type="range" min="300" max="1200" step="10" style="flex:1;" />
+      <span>1200</span>
+      <span id="sbw-val" style="min-width:38px;text-align:right;font-weight:600;"></span>
     </div>
     <script>
     (function(){
-      // 2026-12-26：画像はメイン画面の左側（固定表示）に移した。スライダーは
-      // 親ドキュメントの CSS 変数 --img-w を書き換えて画像の幅を変える。
-      var root = window.parent.document.documentElement;
-      var KEY = 'oct_img_w';
-      var range = document.getElementById('imgw-range');
-      var valEl = document.getElementById('imgw-val');
-      var saved = parseInt(window.parent.localStorage.getItem(KEY) || '480', 10);
-      function apply(px, save){
-        root.style.setProperty('--img-w', px + 'px');
-        valEl.textContent = px;
-        if (save) window.parent.localStorage.setItem(KEY, px);
-        // Streamlit に幅を測り直させる（フォームの列幅など）
-        window.parent.dispatchEvent(new Event('resize'));
+      var pdoc = window.parent.document;
+      var root = pdoc.documentElement;
+      var KEY = 'oct_sb_w';
+      var range = document.getElementById('sbw-range');
+      var valEl = document.getElementById('sbw-val');
+      var saved = parseInt(window.parent.localStorage.getItem(KEY) || '500', 10);
+      function sidebar(){ return pdoc.querySelector('[data-testid="stSidebar"]'); }
+
+      // 幅の適用のみを行う（localStorageへの保存は呼び出し側で制御する）。
+      // observer から呼ばれる経路でも安全なよう、副作用を最小にしておく。
+      function applyWidth(px){
+        var w = px + 'px';
+        root.style.setProperty('--sb-w', w);
+        // インライン !important でStreamlit側のCSSに確実に勝たせる
+        var sb = sidebar();
+        if (sb){
+          sb.style.setProperty('width', w, 'important');
+          sb.style.setProperty('min-width', w, 'important');
+          sb.style.setProperty('max-width', w, 'important');
+          var inner = sb.querySelector(':scope > div:first-child');
+          if (inner) inner.style.setProperty('width', w, 'important');
+        }
+        if (valEl) valEl.textContent = px;
+      }
+      // ユーザー操作時のみ localStorage に保存する。
+      // observer 経由の再適用で毎回保存すると同期I/Oが高頻度で走るため分離した。
+      function apply(px){
+        applyWidth(px);
+        window.parent.localStorage.setItem(KEY, px);
       }
       range.value = saved;
-      apply(saved, false);
-      range.addEventListener('input', function(){ apply(parseInt(range.value, 10), true); });
+      apply(saved);
+      range.addEventListener('input', function(){ apply(parseInt(range.value, 10)); });
+      // Streamlitがrerunでsidebarのstyle/幅を上書きしても、その変化を検知して
+      // 現在値を再適用する。rerunでこのscriptが再実行されても、observerが
+      // 重複しないよう前回分を切る。
+      //
+      // 【無限ループ対策】
+      // 再適用は sb.style を書き換えるので、それ自体が observer を再発火させる。
+      // 以前は真偽フラグで抑止していたが、observer のコールバックは非同期
+      // (マイクロタスク) で呼ばれるため、フラグを false に戻した後に通知が届き
+      // 抑止できずループしていた。そこで「再適用の前に observer を切り、
+      // 適用後に繋ぎ直す」方式にする。自分の変更は監視対象外の時間帯に起きるため、
+      // 原理的に自己発火しない。
+      //
+      // 判定も getComputedStyle の実効値で行う。style.width は !important 付きで
+      // 設定した値と表記が一致しないことがあり、毎回「不一致」と誤判定して
+      // 再適用を繰り返す原因になっていた。
+      var sb = sidebar();
+      if (sb && window.parent.MutationObserver){
+        if (window.parent.__octSbwObserver){ window.parent.__octSbwObserver.disconnect(); }
+        var mo = new window.parent.MutationObserver(function(){
+          var want = parseInt(range.value, 10);
+          var now  = parseInt(window.parent.getComputedStyle(sb).width, 10);
+          // 1px未満の差は無視（小数丸めで揺れるため）
+          if (isNaN(now) || Math.abs(now - want) < 1) return;
+          mo.disconnect();                 // 自分の変更を監視しない
+          applyWidth(want);                // localStorageは触らない
+          mo.observe(sb, {attributes:true, attributeFilter:['style']});
+        });
+        mo.observe(sb, {attributes:true, attributeFilter:['style']});
+        window.parent.__octSbwObserver = mo;
+      }
     })();
     </script>
     """, height=44)
@@ -1153,13 +1153,7 @@ K = f"{current}__{annotator}__"
 
 done_count = sum(1 for n in images if n in st.session_state[done_key])
 status = "✅" if current in st.session_state[done_key] else "⬜"
-# 画像はメイン画面の左側に固定表示する（2026-12-26）。サイドバーの中だと
-# サイドバーの幅より大きくできなかった。幅はサイドバーの「Image panel width」
-# （CSS変数 --img-w）で 300〜1400px。.oct-img-marker を目印に CSS で固定する。
-_img_slot = st.container()
-_img_slot.markdown("<span class='oct-img-marker'></span>"
-                   f"{status} **{idx+1}/{total}** `{current}` (done: {done_count})",
-                   unsafe_allow_html=True)
+_img_slot.markdown(f"{status} **{idx+1}/{total}** `{current}` (done: {done_count})")
 
 # Show image from Drive (in sidebar — stays visible while scrolling right side)
 try:
