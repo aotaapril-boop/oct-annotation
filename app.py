@@ -27,25 +27,31 @@ st.set_page_config(page_title="OCT Annotation", layout="wide")
 
 st.markdown(f"""
 <style>
-/* Sidebar width is driven by a CSS variable so it can be changed purely
-   client-side (JS) without triggering a Streamlit rerun. Default 500px. */
-:root {{ --sb-w: 500px; }}
-/* Only while the sidebar is open, so collapsing still hides it fully
+/* Sidebar width: --sb-w is the width the user chose by dragging the edge. It is
+   changed purely client-side (JS), without a Streamlit rerun. At least 320px stay
+   free for the form, so the edge can never end up outside a narrow window.
+   Only while the sidebar is open, so collapsing still hides it fully
    (Streamlit >=1.5x marks it with data-collapsed; older ones with aria-expanded). */
+:root {{ --sb-w: 500px; --sb-fit: clamp(300px, var(--sb-w), calc(100vw - 320px)); }}
 [data-testid="stSidebar"]:not([data-collapsed="true"]):not([aria-expanded="false"]) {{
-    min-width: var(--sb-w) !important;
-    max-width: var(--sb-w) !important;
-    width: var(--sb-w) !important;
+    min-width: var(--sb-fit) !important;
+    max-width: var(--sb-fit) !important;
+    width: var(--sb-fit) !important;
 }}
 [data-testid="stSidebar"]:not([data-collapsed="true"]):not([aria-expanded="false"]) > div:first-child {{
-    width: var(--sb-w) !important;
+    width: var(--sb-fit) !important;
 }}
-/* Grip on the sidebar's right edge: drag it to change the width. The JS next to
-   the width slider creates it and handles the drag. It covers Streamlit's own
+/* Grip on the sidebar's right edge: drag it to change the width. The JS in the
+   sidebar section below creates it and handles the drag. It covers Streamlit's own
    resize handle, which has no effect because of the !important widths above. */
 #oct-sb-grip {{
     position: absolute; top: 0; right: -6px; width: 10px; height: 100%;
     z-index: 2147483647; cursor: col-resize; touch-action: none;
+}}
+@media (pointer: coarse) {{ #oct-sb-grip {{ right: -14px; width: 28px; }} }}  /* fingers */
+/* The component that only runs that JS takes no room in the sidebar. */
+.st-key-sb_width_js, [data-testid="stLayoutWrapper"]:has(> .st-key-sb_width_js) {{
+    position: absolute; width: 0; height: 0; overflow: hidden;
 }}
 #oct-sb-grip::before, #oct-sb-grip::after {{
     content: ""; position: absolute; left: 50%; transform: translateX(-50%);
@@ -112,6 +118,7 @@ hr {{ margin-top: 0.2rem !important; margin-bottom: 0.2rem !important; }}
     }}
     .block-container {{ padding-top: calc(28vh + 5rem) !important; }}
     /* Sidebar fully covers screen when open on mobile */
+    :root {{ --sb-fit: 100vw; }}
     [data-testid="stSidebar"] {{
         z-index: 999999 !important;
     }}
@@ -946,144 +953,67 @@ st.sidebar.caption(f"{_set_label}: {total} 枚")
 
 # ─── Sidebar: image + navigation (fixed, doesn't scroll with main) ───
 
-# 画像パネル幅：Streamlitのsliderだと動かすたびに全体がrerunし、フォーム再描画で
-# 重くなる＋"Bad message format"を誘発する。そこでrerunしない純クライアント側の
-# レンジ入力（components.htmlのiframe内でJS実行）にして、親ドキュメントの
-# CSS変数 --sb-w を直接書き換える（Pythonは一切走らない）。値はlocalStorageに保存。
-# サイドバーの境目（右端）をドラッグしても同じ幅が変わる（2026-12-26）。
-with st.sidebar:
-    st.markdown("**Image panel width**")
+# 画像パネル（サイドバー）の幅は、サイドバーの境目（右端）をドラッグして変える。
+# Python側のウィジェットにすると動かすたびに全体がrerunしてフォームの再描画で重くなるので、
+# 純クライアント側のJSで親ドキュメントのCSS変数 --sb-w だけを書き換える（Pythonは一切走らない）。
+# 実際の幅は冒頭のCSSが --sb-w から決める。選んだ幅はlocalStorageに保存し、次に開いたときも使う。
+# 以前あった幅のスライダーは、場所を取るだけになったので外した（2026-12-26）。
+with st.sidebar.container(key="sb_width_js"):
     components.html("""
-    <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-family:sans-serif;">
-      <span>300</span>
-      <input id="sbw-range" type="range" min="300" max="1200" step="10" style="flex:1;" />
-      <span>1200</span>
-      <span id="sbw-val" style="min-width:38px;text-align:right;font-weight:600;"></span>
-    </div>
     <script>
     (function(){
-      var pdoc = window.parent.document;
-      var root = pdoc.documentElement;
-      var KEY = 'oct_sb_w';
-      var range = document.getElementById('sbw-range');
-      var valEl = document.getElementById('sbw-val');
-      function clamp(px){ return Math.min(+range.max, Math.max(+range.min, px)); }
-      var saved = clamp(parseInt(window.parent.localStorage.getItem(KEY), 10) || 500);
-      // いまの幅。スライダーは10px刻みに丸められるので、range.value ではなくこちらを正とする。
-      var cur = saved;
-      function sidebar(){ return pdoc.querySelector('[data-testid="stSidebar"]'); }
+      var pwin = window.parent, pdoc = pwin.document, root = pdoc.documentElement;
+      var KEY = 'oct_sb_w', MIN = 300, MAX = 1200;
+      function setWidth(px){
+        px = Math.min(MAX, Math.max(MIN, Math.round(px)));
+        root.style.setProperty('--sb-w', px + 'px');
+        pwin.localStorage.setItem(KEY, px);
+      }
+      setWidth(parseInt(pwin.localStorage.getItem(KEY), 10) || 500);
 
-      // 幅の適用のみを行う（localStorageへの保存は呼び出し側で制御する）。
-      // observer から呼ばれる経路でも安全なよう、副作用を最小にしておく。
-      function isCollapsed(sb){
-        return sb.getAttribute('data-collapsed') === 'true' || sb.getAttribute('aria-expanded') === 'false';
-      }
-      function clearWidth(sb){
-        ['width','min-width','max-width'].forEach(function(p){ sb.style.removeProperty(p); });
-        var inner = sb.querySelector(':scope > div:first-child');
-        if (inner) inner.style.removeProperty('width');
-      }
-      function applyWidth(px){
-        cur = px;
-        range.value = px;
-        var w = px + 'px';
-        root.style.setProperty('--sb-w', w);
-        // インライン !important でStreamlit側のCSSに確実に勝たせる
-        // （閉じている間は幅を外し、折りたたみで完全に隠れるようにする）
-        var sb = sidebar();
-        if (sb && isCollapsed(sb)){ clearWidth(sb); }
-        else if (sb){
-          sb.style.setProperty('width', w, 'important');
-          sb.style.setProperty('min-width', w, 'important');
-          sb.style.setProperty('max-width', w, 'important');
-          var inner = sb.querySelector(':scope > div:first-child');
-          if (inner) inner.style.setProperty('width', w, 'important');
-        }
-        if (valEl) valEl.textContent = px;
-      }
-      // ユーザー操作時のみ localStorage に保存する。
-      // observer 経由の再適用で毎回保存すると同期I/Oが高頻度で走るため分離した。
-      function apply(px){
-        applyWidth(px);
-        window.parent.localStorage.setItem(KEY, px);
-      }
-      apply(saved);
-      range.addEventListener('input', function(){ apply(parseInt(range.value, 10)); });
-      // Streamlitがrerunでsidebarのstyle/幅を上書きしても、その変化を検知して
-      // 現在値を再適用する。rerunでこのscriptが再実行されても、observerが
-      // 重複しないよう前回分を切る。
-      //
-      // 【無限ループ対策】
-      // 再適用は sb.style を書き換えるので、それ自体が observer を再発火させる。
-      // 以前は真偽フラグで抑止していたが、observer のコールバックは非同期
-      // (マイクロタスク) で呼ばれるため、フラグを false に戻した後に通知が届き
-      // 抑止できずループしていた。そこで「再適用の前に observer を切り、
-      // 適用後に繋ぎ直す」方式にする。自分の変更は監視対象外の時間帯に起きるため、
-      // 原理的に自己発火しない。
-      //
-      // 判定も getComputedStyle の実効値で行う。style.width は !important 付きで
-      // 設定した値と表記が一致しないことがあり、毎回「不一致」と誤判定して
-      // 再適用を繰り返す原因になっていた。
-      var sb = sidebar();
-      if (sb && window.parent.MutationObserver){
-        if (window.parent.__octSbwObserver){ window.parent.__octSbwObserver.disconnect(); }
-        var mo = new window.parent.MutationObserver(function(){
-          var want = cur;
-          if (isCollapsed(sb)){
-            if (sb.style.getPropertyValue('width')){
-              mo.disconnect(); clearWidth(sb);
-              mo.observe(sb, {attributes:true, attributeFilter:['style','data-collapsed','aria-expanded']});
-            }
-            return;
-          }
-          var now  = parseInt(window.parent.getComputedStyle(sb).width, 10);
-          // 1px未満の差は無視（小数丸めで揺れるため）
-          if (isNaN(now) || Math.abs(now - want) < 1) return;
-          mo.disconnect();                 // 自分の変更を監視しない
-          applyWidth(want);                // localStorageは触らない
-          mo.observe(sb, {attributes:true, attributeFilter:['style','data-collapsed','aria-expanded']});
+      var sb = pdoc.querySelector('[data-testid="stSidebar"]');
+      if (!sb) return;
+
+      // スライダーがあった版は、幅をサイドバーのstyleに直接書き込んで見張っていた。
+      // その版のまま開いている画面では指定が残って幅が動かないので、ここで外す。
+      if (pwin.__octSbwObserver){ pwin.__octSbwObserver.disconnect(); pwin.__octSbwObserver = null; }
+      [sb, sb.firstElementChild].forEach(function(el){
+        ['width', 'min-width', 'max-width'].forEach(function(p){
+          if (el && el.style.getPropertyPriority(p)) el.style.removeProperty(p);
         });
-        mo.observe(sb, {attributes:true, attributeFilter:['style','data-collapsed','aria-expanded']});
-        window.parent.__octSbwObserver = mo;
-      }
+      });
 
-      // ── 境目のドラッグ ──
-      // Streamlit自前のリサイズは、上で付けた !important の幅に負けて効かない。
-      // そこで境目につまみを重ね、スライダーと同じ apply() を呼ぶ（見た目は冒頭のCSS）。
-      // サイドバーの子要素にしておくと、幅の変更や開閉にそのまま付いてくる。
-      // このscriptが再実行されたときは、前回のつまみを捨てて作り直す。
-      var oldGrip = pdoc.getElementById('oct-sb-grip');
-      if (oldGrip) oldGrip.remove();
+      // Streamlit自前のリサイズは、冒頭のCSSの !important の幅に負けて効かない。
+      // そこで境目につまみを重ねる（見た目も冒頭のCSS）。サイドバーの子要素にしておくと、
+      // 幅の変更や開閉にそのまま付いてくる。再実行されたときは前回のつまみを作り直す。
+      var old = pdoc.getElementById('oct-sb-grip');
+      if (old) old.remove();
       root.classList.remove('oct-sb-dragging');
-      if (sb){
-        var grip = pdoc.createElement('div');
-        grip.id = 'oct-sb-grip';
-        grip.title = 'ドラッグして幅を変更';
-        var start = null;                          // ドラッグ中だけ {x, w} が入る
-        grip.addEventListener('pointerdown', function(e){
-          if (e.button !== 0) return;
-          e.preventDefault();
-          grip.setPointerCapture(e.pointerId);     // 速く動かしても、iframeの上でも追従する
-          start = {x: e.clientX, w: sb.getBoundingClientRect().width};
-          root.classList.add('oct-sb-dragging');
+      var grip = pdoc.createElement('div');
+      grip.id = 'oct-sb-grip';
+      grip.title = 'ドラッグして幅を変更';
+      var start = null;                          // ドラッグ中だけ {x, w} が入る
+      grip.addEventListener('pointerdown', function(e){
+        if (e.button !== 0) return;
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);     // 速く動かしても、iframeの上でも追従する
+        start = {x: e.clientX, w: sb.getBoundingClientRect().width};
+        root.classList.add('oct-sb-dragging');
+      });
+      grip.addEventListener('pointermove', function(e){
+        if (start) setWidth(Math.min(start.w + e.clientX - start.x, pwin.innerWidth - 320));
+      });
+      ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function(type){
+        grip.addEventListener(type, function(){
+          start = null;
+          root.classList.remove('oct-sb-dragging');
         });
-        grip.addEventListener('pointermove', function(e){
-          if (!start) return;
-          // 境目が窓の外に出ると次につかめなくなるので、窓の幅でも止める。
-          var px = Math.min(start.w + e.clientX - start.x, window.parent.innerWidth - 40);
-          apply(clamp(Math.round(px)));
-        });
-        ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function(type){
-          grip.addEventListener(type, function(){
-            start = null;
-            root.classList.remove('oct-sb-dragging');
-          });
-        });
-        sb.appendChild(grip);
-      }
+      });
+      sb.appendChild(grip);
     })();
     </script>
-    """, height=44)
+    """, height=1)
+
 # ─── Annotator の選択 ────────────────────────────────────────
 # 既存シートは選択式。テキスト入力のたびにシートが作られると、打鍵途中の名前
 # （例: "GT" を打つ途中の "G"/"GR"）や同時タブでの競合で空シートが増殖するため、
