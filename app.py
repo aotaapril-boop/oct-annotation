@@ -473,6 +473,8 @@ NEG_FULLSPELL = {
     "no PED":    "pigment epithelial detachment (PED)",
     "EZ intact": "ellipsoid zone (EZ) disruption",
     "no ERM":    "epiretinal membrane (ERM)",
+    # 2026-12-26 追加（ユーザー指示「陰性所見にPED,ドルーゼンも追加。6つになるね」）
+    "no drusen": "drusen",
 }
 
 # ─── Image quality ───────────────────────────────────────────
@@ -742,7 +744,8 @@ FINDING_CATEGORIES = {
 }
 UNIFIED_LOC_KEY = "Fovea (<500um)"   # 統合後の保存先キー（過去データ互換のため既存キー名を流用）
 
-NEG_FINDINGS = ["no SRF", "no IRF", "no PED", "EZ intact", "no ERM"]
+# 陰性所見は6つ（2026-12-26 に "no drusen" を追加。それ以前の保存データは5つのまま）
+NEG_FINDINGS = ["no SRF", "no IRF", "no PED", "EZ intact", "no ERM", "no drusen"]
 
 # Mapping: positive finding -> negative to auto-deselect
 POS_TO_NEG = {
@@ -751,6 +754,7 @@ POS_TO_NEG = {
     "PED": "no PED",
     "EZ disruption": "EZ intact",
     "ERM": "no ERM",
+    "drusen": "no drusen",
 }
 
 
