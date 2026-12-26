@@ -725,8 +725,6 @@ def generate_caption(data):
     mgmt = (data.get("L3_mgmt") or "").strip().lower()
     if mgmt == "observation":
         sentences.append("Observation is appropriate.")
-    elif mgmt == "further exam":
-        sentences.append("Further examination may be warranted.")
     elif mgmt == "treatment":
         sentences.append("Treatment may be considered.")
 
@@ -791,7 +789,7 @@ def generate_auto_json(data):
         "findings": findings,                 # 所見が無い層はキーごと出さない
         "negative_findings": neg,
     }
-    if mgmt in ("observation", "further exam", "treatment"):
+    if mgmt in ("observation", "treatment"):
         out["management"] = mgmt
 
     return json.dumps(out, ensure_ascii=False)
@@ -874,7 +872,7 @@ def reconcile_annotation(loc_findings, neg_checked, l2, mgmt):
     #    所見が無いのに治療系なら no abnormality に補正
     if has_findings and mgmt == "no abnormality":
         mgmt = "observation"
-    elif not has_findings and mgmt in ("observation", "further exam", "treatment"):
+    elif not has_findings and mgmt in ("observation", "treatment"):
         mgmt = "no abnormality"
 
     return neg_checked, l2, mgmt, has_findings
@@ -1335,7 +1333,7 @@ for _loc_key, _loc_data in saved_loc_findings.items():
                 merged.append(_f)
 
 l2_opts = ["abnormal", "normal", "uncertain"]
-mgmt_opts = ["no abnormality", "observation", "further exam", "treatment"]
+mgmt_opts = ["no abnormality", "observation", "treatment"]
 
 # caption / L2 / L3 / negative は key付きウィジェットにして状態を保持する。
 # key無しだと、Auto Generate後にSaveすると submit時に value= が古い保存値へ戻り、
