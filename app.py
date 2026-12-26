@@ -40,6 +40,30 @@ st.markdown(f"""
 [data-testid="stSidebar"]:not([data-collapsed="true"]):not([aria-expanded="false"]) > div:first-child {{
     width: var(--sb-w) !important;
 }}
+/* Grip on the sidebar's right edge: drag it to change the width. The JS next to
+   the width slider creates it and handles the drag. It covers Streamlit's own
+   resize handle, which has no effect because of the !important widths above. */
+#oct-sb-grip {{
+    position: absolute; top: 0; right: -6px; width: 10px; height: 100%;
+    z-index: 2147483647; cursor: col-resize; touch-action: none;
+}}
+#oct-sb-grip::before, #oct-sb-grip::after {{
+    content: ""; position: absolute; left: 50%; transform: translateX(-50%);
+    border-radius: 2px; background: #808495;
+}}
+#oct-sb-grip::before {{ top: 0; bottom: 0; width: 2px; opacity: 0; }}
+#oct-sb-grip::after {{ top: calc(50% - 24px); height: 48px; width: 4px; opacity: 0.6; }}
+#oct-sb-grip:hover::before, .oct-sb-dragging #oct-sb-grip::before,
+#oct-sb-grip:hover::after, .oct-sb-dragging #oct-sb-grip::after {{ opacity: 1; }}
+[data-testid="stSidebar"][data-collapsed="true"] #oct-sb-grip,
+[data-testid="stSidebar"][aria-expanded="false"] #oct-sb-grip {{ display: none; }}
+.oct-sb-dragging, .oct-sb-dragging * {{
+    cursor: col-resize !important;
+    -webkit-user-select: none !important; user-select: none !important;
+}}
+.oct-sb-dragging iframe {{ pointer-events: none !important; }}
+/* Streamlit animates min/max-width for 300ms; without this the edge lags behind the pointer. */
+.oct-sb-dragging [data-testid="stSidebar"] {{ transition: none !important; }}
 .block-container {{ padding-top: 2.5rem; padding-bottom: 0rem; }}
 h3 {{ margin-top: 0.2rem; margin-bottom: 0.1rem; font-size: 1.05rem; }}
 hr {{ margin-top: 0.2rem; margin-bottom: 0.2rem; }}
@@ -52,6 +76,7 @@ hr {{ margin-top: 0.2rem; margin-bottom: 0.2rem; }}
     .mobile-oct-image {{ display: none !important; }}
 }}
 @media (max-width: 767px) {{
+    #oct-sb-grip {{ display: none; }}
     .mobile-oct-image {{
         position: fixed !important;
         top: 3rem; left: 0; width: 100vw;
@@ -909,6 +934,7 @@ st.sidebar.caption(f"{_set_label}: {total} 枚")
 # 重くなる＋"Bad message format"を誘発する。そこでrerunしない純クライアント側の
 # レンジ入力（components.htmlのiframe内でJS実行）にして、親ドキュメントの
 # CSS変数 --sb-w を直接書き換える（Pythonは一切走らない）。値はlocalStorageに保存。
+# サイドバーの境目（右端）をドラッグしても同じ幅が変わる（2026-12-26）。
 with st.sidebar:
     st.markdown("**Image panel width**")
     components.html("""
@@ -925,7 +951,10 @@ with st.sidebar:
       var KEY = 'oct_sb_w';
       var range = document.getElementById('sbw-range');
       var valEl = document.getElementById('sbw-val');
-      var saved = parseInt(window.parent.localStorage.getItem(KEY) || '500', 10);
+      function clamp(px){ return Math.min(+range.max, Math.max(+range.min, px)); }
+      var saved = clamp(parseInt(window.parent.localStorage.getItem(KEY), 10) || 500);
+      // いまの幅。スライダーは10px刻みに丸められるので、range.value ではなくこちらを正とする。
+      var cur = saved;
       function sidebar(){ return pdoc.querySelector('[data-testid="stSidebar"]'); }
 
       // 幅の適用のみを行う（localStorageへの保存は呼び出し側で制御する）。
@@ -939,6 +968,8 @@ with st.sidebar:
         if (inner) inner.style.removeProperty('width');
       }
       function applyWidth(px){
+        cur = px;
+        range.value = px;
         var w = px + 'px';
         root.style.setProperty('--sb-w', w);
         // インライン !important でStreamlit側のCSSに確実に勝たせる
@@ -960,7 +991,6 @@ with st.sidebar:
         applyWidth(px);
         window.parent.localStorage.setItem(KEY, px);
       }
-      range.value = saved;
       apply(saved);
       range.addEventListener('input', function(){ apply(parseInt(range.value, 10)); });
       // Streamlitがrerunでsidebarのstyle/幅を上書きしても、その変化を検知して
@@ -982,7 +1012,7 @@ with st.sidebar:
       if (sb && window.parent.MutationObserver){
         if (window.parent.__octSbwObserver){ window.parent.__octSbwObserver.disconnect(); }
         var mo = new window.parent.MutationObserver(function(){
-          var want = parseInt(range.value, 10);
+          var want = cur;
           if (isCollapsed(sb)){
             if (sb.style.getPropertyValue('width')){
               mo.disconnect(); clearWidth(sb);
@@ -999,6 +1029,41 @@ with st.sidebar:
         });
         mo.observe(sb, {attributes:true, attributeFilter:['style','data-collapsed','aria-expanded']});
         window.parent.__octSbwObserver = mo;
+      }
+
+      // ── 境目のドラッグ ──
+      // Streamlit自前のリサイズは、上で付けた !important の幅に負けて効かない。
+      // そこで境目につまみを重ね、スライダーと同じ apply() を呼ぶ（見た目は冒頭のCSS）。
+      // サイドバーの子要素にしておくと、幅の変更や開閉にそのまま付いてくる。
+      // このscriptが再実行されたときは、前回のつまみを捨てて作り直す。
+      var oldGrip = pdoc.getElementById('oct-sb-grip');
+      if (oldGrip) oldGrip.remove();
+      root.classList.remove('oct-sb-dragging');
+      if (sb){
+        var grip = pdoc.createElement('div');
+        grip.id = 'oct-sb-grip';
+        grip.title = 'ドラッグして幅を変更';
+        var start = null;                          // ドラッグ中だけ {x, w} が入る
+        grip.addEventListener('pointerdown', function(e){
+          if (e.button !== 0) return;
+          e.preventDefault();
+          grip.setPointerCapture(e.pointerId);     // 速く動かしても、iframeの上でも追従する
+          start = {x: e.clientX, w: sb.getBoundingClientRect().width};
+          root.classList.add('oct-sb-dragging');
+        });
+        grip.addEventListener('pointermove', function(e){
+          if (!start) return;
+          // 境目が窓の外に出ると次につかめなくなるので、窓の幅でも止める。
+          var px = Math.min(start.w + e.clientX - start.x, window.parent.innerWidth - 40);
+          apply(clamp(Math.round(px)));
+        });
+        ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function(type){
+          grip.addEventListener(type, function(){
+            start = null;
+            root.classList.remove('oct-sb-dragging');
+          });
+        });
+        sb.appendChild(grip);
       }
     })();
     </script>
