@@ -30,12 +30,14 @@ st.markdown(f"""
 /* Sidebar width is driven by a CSS variable so it can be changed purely
    client-side (JS) without triggering a Streamlit rerun. Default 500px. */
 :root {{ --sb-w: 500px; }}
-[data-testid="stSidebar"] {{
+/* Only while the sidebar is open, so collapsing still hides it fully
+   (Streamlit >=1.5x marks it with data-collapsed; older ones with aria-expanded). */
+[data-testid="stSidebar"]:not([data-collapsed="true"]):not([aria-expanded="false"]) {{
     min-width: var(--sb-w) !important;
     max-width: var(--sb-w) !important;
     width: var(--sb-w) !important;
 }}
-[data-testid="stSidebar"] > div:first-child {{
+[data-testid="stSidebar"]:not([data-collapsed="true"]):not([aria-expanded="false"]) > div:first-child {{
     width: var(--sb-w) !important;
 }}
 .block-container {{ padding-top: 2.5rem; padding-bottom: 0rem; }}
@@ -928,12 +930,22 @@ with st.sidebar:
 
       // 幅の適用のみを行う（localStorageへの保存は呼び出し側で制御する）。
       // observer から呼ばれる経路でも安全なよう、副作用を最小にしておく。
+      function isCollapsed(sb){
+        return sb.getAttribute('data-collapsed') === 'true' || sb.getAttribute('aria-expanded') === 'false';
+      }
+      function clearWidth(sb){
+        ['width','min-width','max-width'].forEach(function(p){ sb.style.removeProperty(p); });
+        var inner = sb.querySelector(':scope > div:first-child');
+        if (inner) inner.style.removeProperty('width');
+      }
       function applyWidth(px){
         var w = px + 'px';
         root.style.setProperty('--sb-w', w);
         // インライン !important でStreamlit側のCSSに確実に勝たせる
+        // （閉じている間は幅を外し、折りたたみで完全に隠れるようにする）
         var sb = sidebar();
-        if (sb){
+        if (sb && isCollapsed(sb)){ clearWidth(sb); }
+        else if (sb){
           sb.style.setProperty('width', w, 'important');
           sb.style.setProperty('min-width', w, 'important');
           sb.style.setProperty('max-width', w, 'important');
@@ -971,14 +983,21 @@ with st.sidebar:
         if (window.parent.__octSbwObserver){ window.parent.__octSbwObserver.disconnect(); }
         var mo = new window.parent.MutationObserver(function(){
           var want = parseInt(range.value, 10);
+          if (isCollapsed(sb)){
+            if (sb.style.getPropertyValue('width')){
+              mo.disconnect(); clearWidth(sb);
+              mo.observe(sb, {attributes:true, attributeFilter:['style','data-collapsed','aria-expanded']});
+            }
+            return;
+          }
           var now  = parseInt(window.parent.getComputedStyle(sb).width, 10);
           // 1px未満の差は無視（小数丸めで揺れるため）
           if (isNaN(now) || Math.abs(now - want) < 1) return;
           mo.disconnect();                 // 自分の変更を監視しない
           applyWidth(want);                // localStorageは触らない
-          mo.observe(sb, {attributes:true, attributeFilter:['style']});
+          mo.observe(sb, {attributes:true, attributeFilter:['style','data-collapsed','aria-expanded']});
         });
-        mo.observe(sb, {attributes:true, attributeFilter:['style']});
+        mo.observe(sb, {attributes:true, attributeFilter:['style','data-collapsed','aria-expanded']});
         window.parent.__octSbwObserver = mo;
       }
     })();
