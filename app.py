@@ -49,8 +49,9 @@ st.markdown(f"""
     z-index: 2147483647; cursor: col-resize; touch-action: none;
 }}
 @media (pointer: coarse) {{ #oct-sb-grip {{ right: -14px; width: 28px; }} }}  /* fingers */
-/* The component that only runs that JS takes no room in the sidebar. */
-.st-key-sb_width_js, [data-testid="stLayoutWrapper"]:has(> .st-key-sb_width_js) {{
+/* Components that only run JS take no room on the page. */
+.st-key-sb_width_js, [data-testid="stLayoutWrapper"]:has(> .st-key-sb_width_js),
+.st-key-scroll_top_js, [data-testid="stLayoutWrapper"]:has(> .st-key-scroll_top_js) {{
     position: absolute; width: 0; height: 0; overflow: hidden;
 }}
 #oct-sb-grip::before, #oct-sb-grip::after {{
@@ -1185,6 +1186,21 @@ done_count = sum(1 for n in images if n in st.session_state[done_key])
 status = "✅" if current in st.session_state[done_key] else "⬜"
 _img_slot.markdown(f"{status} **{idx+1}/{total}** `{current}` (done: {done_count})")
 
+# 別の画像に移ったら、入力欄をいちばん上から表示する（2026-12-27）。
+# 前に表示していた画像と比べ、同じ画像のまま（Save / Auto Generate など）なら動かさない。
+# 画像の取得には1〜2秒かかることがあるので、その前に戻しておく。
+with st.container(key="scroll_top_js"):
+    components.html(f"""
+    <script>
+    (function(){{
+      var pwin = window.parent, image = {json.dumps(current)}, before = pwin.__octShownImage;
+      pwin.__octShownImage = image;
+      var main = pwin.document.querySelector('[data-testid="stMain"]');
+      if (main && before && before !== image) main.scrollTo(0, 0);
+    }})();
+    </script>
+    """, height=1)
+
 # Show image from Drive (in sidebar — stays visible while scrolling right side)
 try:
     img_bytes = download_image(image_ids[current])
@@ -1403,9 +1419,6 @@ if do_save or do_next:
     else:
         st.success("Saved")
     st.rerun()
-
-# Scroll to top
-st.html("<script>window.parent.document.querySelector('section.main').scrollTo(0,0);</script>")
 
 # 先読みは2枚に戻す。
 # download_image が表示用に縮小（1024px/JPEG、元の約1/10）してからキャッシュ
