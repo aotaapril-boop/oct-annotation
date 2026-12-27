@@ -71,6 +71,15 @@ st.markdown(f"""
 .oct-sb-dragging iframe {{ pointer-events: none !important; }}
 /* Streamlit animates min/max-width for 300ms; without this the edge lags behind the pointer. */
 .oct-sb-dragging [data-testid="stSidebar"] {{ transition: none !important; }}
+/* Above the image: one thin row to move between images, followed by the name of the
+   image (on a line of its own when the panel is too narrow for both). */
+[data-testid="stSidebarHeader"] {{ margin-bottom: 0; }}
+.st-key-img_panel {{ gap: 0.4rem !important; }}
+.st-key-nav_row {{ gap: 0.2rem 0.4rem !important; }}
+.st-key-nav_row button {{ min-height: 0; height: 28px; padding: 0 0.6rem; }}
+.st-key-nav_row [data-testid="stNumberInputContainer"] {{ height: 28px; }}
+.st-key-nav_row input {{ padding: 0 0.3rem; text-align: center; }}
+.st-key-nav_row button p, .st-key-nav_row input {{ font-size: 0.875rem; }}
 .block-container {{ padding-top: 2.5rem; padding-bottom: 0rem; }}
 h3 {{ margin-top: 0.2rem; margin-bottom: 0.1rem; font-size: 1.05rem; }}
 hr {{ margin-top: 0.2rem !important; margin-bottom: 0.2rem !important; }}
@@ -194,8 +203,10 @@ DRIVE_ADD_IMAGES_FOLDER_ID = st.secrets.get(
 )
 ADD_SET_LABEL = "追加画像 (Caption生成)"
 # 追加画像の読影は「<アノテーター名>_add」のシートに保存する（例: GT → GT_add）。
-# 既存の GT シートとは混ざらない。
 ADD_SHEET_SUFFIX = "_add"
+# 元の GT シート（OCT_annotations_v2_GT）は書き換えない約束なので、GT では既存320枚も
+# その写しが入っている GT_add で読み書きする。アプリを開いたときのアノテーターも GT（2026-12-27）。
+GT_ANNOTATOR = "GT"
 
 def is_added_image(name):
     return name.startswith("Caption_")
@@ -901,20 +912,18 @@ if not images_info:
 def _set_image_set(value):
     st.session_state["image_set"] = value
 
-# 画像はサイドバーのいちばん上に出す（2026-12-26）。以前は操作ボタンの下にあり、
-# ノートPCの画面だとスクロールしないと見えなかった。st.sidebar.container() で
+# 画像（2026-12-26）と、画像を移動するボタン（2026-12-27）はサイドバーのいちばん上に出す。
+# 以前は設定の下にあり、ノートPCの画面だとスクロールしないと見えなかった。
 # 先に場所だけ確保し、画像が決まったあと（下の方）で中身を入れる。
-_img_slot = st.sidebar.container()
+_img_slot = st.sidebar.container(key="img_panel")
+_nav_slot = _img_slot.container(key="nav_row", horizontal=True, vertical_alignment="center")
 
 # 既定は All images。index= と session_state の併用は警告になるので、初期値はここで入れる。
 if "image_set" not in st.session_state:
     st.session_state["image_set"] = "All images"
 
-if st.session_state.get("image_set") == ADD_SET_LABEL:
-    st.sidebar.button("↩ すべて（既存320枚）に戻す", key="btn_show_all",
-                      on_click=_set_image_set, args=("All images",),
-                      use_container_width=True)
-else:
+# 既存の画像に戻すときは下の Image set で選ぶ（戻すボタンは 2026-12-27 に外した）。
+if st.session_state["image_set"] != ADD_SET_LABEL:
     st.sidebar.button("🆕 追加120枚のみ表示", key="btn_show_add", type="primary",
                       on_click=_set_image_set, args=(ADD_SET_LABEL,),
                       use_container_width=True)
@@ -924,7 +933,8 @@ image_set = st.sidebar.radio(
     ["40 subset", "All except 40", "All images", ADD_SET_LABEL],
     key="image_set",
     help="40 subset=対象40枚のみ／All except 40=全画像から40枚を除いた残り／All images=既存320枚／"
-         "追加画像=Caption生成の120枚（保存先は「<アノテーター名>_add」のシート）。",
+         "追加画像=Caption生成の120枚。保存先は、追加画像のときと Annotator が GT のときは"
+         "「<アノテーター名>_add」のシート。",
 )
 IS_ADD_SET = image_set == ADD_SET_LABEL
 if IS_ADD_SET:
@@ -1026,8 +1036,9 @@ if not existing_annotators:
     annotator = None
 else:
     if "annotator_select" not in st.session_state:
-        default_idx = existing_annotators.index("default") if "default" in existing_annotators else 0
-        st.session_state["annotator_select"] = existing_annotators[default_idx]
+        st.session_state["annotator_select"] = next(
+            (n for n in (GT_ANNOTATOR, "default") if n in existing_annotators), existing_annotators[0]
+        )
     # 直前に作成した名前が一覧に無い場合（キャッシュ遅延）に備えて丸める
     if st.session_state["annotator_select"] not in existing_annotators:
         st.session_state["annotator_select"] = existing_annotators[0]
@@ -1060,15 +1071,19 @@ if not annotator:
     st.warning("Create an annotator in the sidebar to start.")
     st.stop()
 
-if IS_ADD_SET:
-    # 追加画像は「<名前>_add」のシートに保存し、既存シートと混ぜない
+if IS_ADD_SET or annotator == GT_ANNOTATOR:
+    # 追加画像は既存シートと混ぜない。GT は元のシートを書き換えない。
     annotator = f"{annotator}{ADD_SHEET_SUFFIX}"
-    st.sidebar.markdown(
-        f"<div style='background:#d9480f;color:#fff;padding:4px 8px;border-radius:6px;"
-        f"font-weight:600;'>追加画像モード：保存先 {_sheet_name(annotator)}</div>",
-        unsafe_allow_html=True,
-    )
-    if not _find_sheet_files(_sheet_name(annotator)):
+    if IS_ADD_SET:
+        st.sidebar.markdown(
+            f"<div style='background:#d9480f;color:#fff;padding:4px 8px;border-radius:6px;"
+            f"font-weight:600;'>追加画像モード：保存先 {_sheet_name(annotator)}</div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.sidebar.caption(f"保存先 {_sheet_name(annotator)}（元の GT は書き換えません）")
+    # 一度開いたシートは、描画のたびに Drive へ探しに行かない
+    if f"_ws_cache_{annotator}" not in st.session_state and not _find_sheet_files(_sheet_name(annotator)):
         st.warning(f"追加画像用のシート「{_sheet_name(annotator)}」がまだありません。")
         if st.button(f"「{_sheet_name(annotator)}」を作成する", key="create_add_sheet_btn"):
             create_annotator_sheet(annotator)
@@ -1151,12 +1166,11 @@ def _jump_changed():
 if st.session_state[jump_key] != st.session_state.idx + 1:
     st.session_state[jump_key] = st.session_state.idx + 1
 
-col_p, col_n, col_jump = st.sidebar.columns([1, 1, 2])
-col_p.button("◀ Prev", on_click=_go, args=(-1,))
-col_n.button("Next ▶", on_click=_go, args=(1,))
-col_jump.number_input(
+_nav_slot.button("◀ Prev", on_click=_go, args=(-1,))
+_nav_slot.button("Next ▶", on_click=_go, args=(1,))
+_nav_slot.number_input(
     "No.", min_value=1, max_value=total,
-    key=jump_key, label_visibility="collapsed", on_change=_jump_changed,
+    key=jump_key, label_visibility="collapsed", on_change=_jump_changed, width=56,
 )
 
 # Done set — keyed by annotator, refreshed on save or annotator change
@@ -1174,7 +1188,7 @@ def _next_incomplete():
             st.session_state.idx = i
             break
 
-st.sidebar.button("⏭ Next incomplete", on_click=_next_incomplete)
+_nav_slot.button("⏭ Next incomplete", on_click=_next_incomplete)
 
 idx = st.session_state.idx
 current = images[idx]
@@ -1184,7 +1198,7 @@ K = f"{current}__{annotator}__"
 
 done_count = sum(1 for n in images if n in st.session_state[done_key])
 status = "✅" if current in st.session_state[done_key] else "⬜"
-_img_slot.markdown(f"{status} **{idx+1}/{total}** `{current}` (done: {done_count})")
+_nav_slot.markdown(f"{status} **{idx+1}/{total}** `{current}` (done: {done_count})", width="content")
 
 # 別の画像に移ったら、入力欄をいちばん上から表示する（2026-12-27）。
 # 前に表示していた画像と比べ、同じ画像のまま（Save / Auto Generate など）なら動かさない。
@@ -1206,7 +1220,7 @@ try:
     img_bytes = download_image(image_ids[current])
     if is_added_image(current):
         _img_slot.markdown(
-            "<div style='background:#d9480f;color:#fff;text-align:center;padding:3px;"
+            "<div style='background:#d9480f;color:#fff;text-align:center;padding:3px;margin-bottom:0.6rem;"
             "border-radius:6px;font-weight:700;'>追加画像（Caption生成）</div>",
             unsafe_allow_html=True,
         )
