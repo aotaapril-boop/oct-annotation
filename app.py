@@ -903,10 +903,11 @@ if not images_info:
     st.error("No images found in Google Drive folder. Check folder ID and permissions.")
     st.stop()
 
-# 画像セットの切替。デフォルトは全画像。
+# 画像セットの切替。デフォルトは追加画像の120枚（2026-12-28）。
 # - 40 subset : キャプション比較で使った40枚のみ
-# - All except 40 : 全画像から上記40枚を除いた残り
-# - All images : Driveの全画像
+# - All except 40 : 既存の全画像から上記40枚を除いた残り
+# - All images : 既存の全画像（320枚）
+# - 追加画像 : Caption生成の120枚
 # 追加120枚だけを表示するモードを、ボタン1つで切り替えられるようにする（2026-12-26）。
 # on_click でラジオの値（session_state["image_set"]）を書き換える（ウィジェット生成前に走る）。
 def _set_image_set(value):
@@ -918,9 +919,9 @@ def _set_image_set(value):
 _img_slot = st.sidebar.container(key="img_panel")
 _nav_slot = _img_slot.container(key="nav_row", horizontal=True, vertical_alignment="center")
 
-# 既定は All images。index= と session_state の併用は警告になるので、初期値はここで入れる。
+# index= と session_state の併用は警告になるので、最初に出すセットはここで入れる。
 if "image_set" not in st.session_state:
-    st.session_state["image_set"] = "All images"
+    st.session_state["image_set"] = ADD_SET_LABEL
 
 # 既存の画像に戻すときは下の Image set で選ぶ（戻すボタンは 2026-12-27 に外した）。
 if st.session_state["image_set"] != ADD_SET_LABEL:
