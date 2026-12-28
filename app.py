@@ -76,10 +76,12 @@ st.markdown(f"""
 [data-testid="stSidebarHeader"] {{ margin-bottom: 0; }}
 .st-key-img_panel {{ gap: 0.4rem !important; }}
 .st-key-nav_row {{ gap: 0.2rem 0.4rem !important; }}
-.st-key-nav_row button {{ min-height: 0; height: 28px; padding: 0 0.6rem; }}
+.st-key-nav_row button {{ min-height: 0; height: 28px; padding: 0 0.6rem; vertical-align: top; }}
 .st-key-nav_row [data-testid="stNumberInputContainer"] {{ height: 28px; }}
 .st-key-nav_row input {{ padding: 0 0.3rem; text-align: center; }}
 .st-key-nav_row button p, .st-key-nav_row input {{ font-size: 0.875rem; }}
+.st-key-flag_row {{ gap: 0.2rem 0.6rem !important; }}
+.st-key-flag_row [data-testid="stCheckbox"] {{ margin-bottom: 0; }}
 .block-container {{ padding-top: 2.5rem; padding-bottom: 0rem; }}
 h3 {{ margin-top: 0.2rem; margin-bottom: 0.1rem; font-size: 1.05rem; }}
 hr {{ margin-top: 0.2rem !important; margin-bottom: 0.2rem !important; }}
@@ -494,6 +496,57 @@ def save_annotation(data, image_name, annotator):
 def get_done_set(annotator):
     """Return set of image names that have been annotated."""
     return set(_load_all_annotations(annotator).keys())
+
+# ─── フラグ（あとで確認） ────────────────────────────────────
+# 学習に使う読影の表に混ざらないよう、同じスプレッドシートの別タブに置く（2026-12-28）。
+# 1画像1行で、flag が 1 なら付いている。外しても行は残す。まだ読影していない画像にも付けられる。
+FLAG_TAB = "flags"
+FLAG_HEADER = ["image", "flag", "updated_at"]
+
+def _flag_tab(annotator):
+    """フラグのタブを返す。まだ無ければ None。"""
+    cache_key = f"_flag_ws_{annotator}"
+    if cache_key not in st.session_state:
+        book = _get_sheet(annotator).spreadsheet
+        tabs = {ws.title: ws for ws in _api_call_with_retry(lambda: book.worksheets())}
+        if FLAG_TAB not in tabs:
+            return None
+        st.session_state[cache_key] = tabs[FLAG_TAB]
+    return st.session_state[cache_key]
+
+def load_flags(annotator):
+    """フラグの付いた画像名の集合を返す（読みに行くのはセッションで1回だけ）。"""
+    cache_key = f"_flag_cache_{annotator}"
+    if cache_key not in st.session_state:
+        ws = _flag_tab(annotator)
+        rows = _api_call_with_retry(lambda: ws.get_all_values()) if ws else []
+        st.session_state[cache_key] = {r[0] for r in rows[1:] if len(r) > 1 and r[1]}
+    return st.session_state[cache_key]
+
+def save_flag(image_name, annotator, on):
+    """フラグを付ける・外す。読影の行には触らない。"""
+    ws = _flag_tab(annotator)
+    if ws is None:
+        book = _get_sheet(annotator).spreadsheet
+        ws = _api_call_with_retry(lambda: book.add_worksheet(FLAG_TAB, rows=500, cols=len(FLAG_HEADER)))
+        st.session_state[f"_flag_ws_{annotator}"] = ws
+    rows = _api_call_with_retry(lambda: ws.get_all_values())
+    if not rows or rows[0][:1] != FLAG_HEADER[:1]:
+        _api_call_with_retry(lambda: ws.update(
+            range_name="A1:C1", values=[FLAG_HEADER], value_input_option="RAW"
+        ))
+    row = [image_name, "1" if on else "", datetime.now().isoformat()]
+    n = next((i for i, r in enumerate(rows, start=1) if i > 1 and r and r[0] == image_name), None)
+    if n:
+        _api_call_with_retry(lambda: ws.update(
+            range_name=f"A{n}:C{n}", values=[row], value_input_option="RAW"
+        ))
+    else:
+        _api_call_with_retry(lambda: ws.append_row(row, value_input_option="RAW"))
+    if on:
+        load_flags(annotator).add(image_name)
+    else:
+        load_flags(annotator).discard(image_name)
 
 # ─── Flatten ─────────────────────────────────────────────────
 
@@ -918,6 +971,8 @@ def _set_image_set(value):
 # 先に場所だけ確保し、画像が決まったあと（下の方）で中身を入れる。
 _img_slot = st.sidebar.container(key="img_panel")
 _nav_slot = _img_slot.container(key="nav_row", horizontal=True, vertical_alignment="center")
+# 画像のすぐ下：フラグを付けた画像だけを見返すチェック。フラグが1つもない間は何も出さない。
+_flag_slot = st.sidebar.container(key="flag_row", horizontal=True, vertical_alignment="center")
 
 # index= と session_state の併用は警告になるので、最初に出すセットはここで入れる。
 if "image_set" not in st.session_state:
@@ -1127,17 +1182,49 @@ if quality_filter != "All":
     else:
         st.sidebar.warning(f"Quality = {quality_filter} の画像はありません。全件を表示します。")
 
+# ─── フラグを付けた画像だけの表示 ─────────────────────────────
+# 見返している途中でフラグを外しても、並びはそのままにする。外した瞬間に別の画像へ
+# 移ると、保存前の入力が消えるため。並びは、表示を切り替えたときに決め直す。
+try:
+    _flags = load_flags(annotator)
+except Exception:
+    _flags = set()
+    _flag_slot.caption("フラグを読み込めませんでした。")
+_flagged_here = [n for n in images if n in _flags]
+flag_only = False
+if _flagged_here or st.session_state.get("flag_only"):
+    flag_only = _flag_slot.checkbox("フラグ付きだけ表示", key="flag_only")
+if flag_only:
+    _view_sig = (image_set, quality_filter, annotator)
+    if st.session_state.get("_flag_view", (None,))[0] != _view_sig:
+        st.session_state["_flag_view"] = (_view_sig, set(_flagged_here))
+    _kept = [(n, i) for (n, i) in images_info if n in st.session_state["_flag_view"][1]]
+    if _kept:
+        images_info = _kept
+        images = [n for n, _ in images_info]
+        image_ids = {n: fid for n, fid in images_info}
+        total = len(images)
+        _flag_slot.markdown(f"残り {len(_flagged_here)} 枚", width="content")
+    else:
+        _flag_slot.markdown("この中にはないので、全件を表示しています", width="content")
+else:
+    st.session_state.pop("_flag_view", None)
+    if _flagged_here:
+        _flag_slot.markdown(f"{len(_flagged_here)} 枚", width="content")
+
 if "idx" not in st.session_state:
     st.session_state.idx = 0
 
 # 絞り込みを変えたときだけ、直前に見ていた画像を可能な限り維持する。
 # 毎回やると Prev/Next で進めた idx を巻き戻してしまうので、
 # フィルタの値が実際に変わった描画に限定する。
-_filter_sig = (image_set, quality_filter)
+_filter_sig = (image_set, quality_filter, flag_only and annotator)
 if st.session_state.get("_filter_sig") != _filter_sig:
     _prev_img = st.session_state.get("_last_image")
     if _prev_img in images:
         st.session_state.idx = images.index(_prev_img)
+    elif flag_only:
+        st.session_state.idx = 0  # フラグ付きの最初の画像から
     st.session_state["_filter_sig"] = _filter_sig
 
 # 画像セット切替で件数が減ったとき、idx が範囲外にならないよう丸める
@@ -1196,6 +1283,18 @@ current = images[idx]
 # 絞り込みを切り替えたときに同じ画像へ戻れるよう、表示中の画像を覚えておく
 st.session_state["_last_image"] = current
 K = f"{current}__{annotator}__"
+
+def _toggle_flag(image_name, who):
+    try:
+        save_flag(image_name, who, image_name not in load_flags(who))
+    except Exception as e:
+        st.session_state["_flag_error"] = f"フラグを保存できませんでした。もう一度押してください。（{e}）"
+
+# あとで確認したい画像に付けるフラグ。Save とは別で、押すとすぐ保存する。付いている間は色が付く。
+_nav_slot.button("フラグ", key="btn_flag", icon=":material/flag:", on_click=_toggle_flag, args=(current, annotator),
+                 type="primary" if current in _flags else "secondary")
+if "_flag_error" in st.session_state:
+    _img_slot.error(st.session_state.pop("_flag_error"))
 
 done_count = sum(1 for n in images if n in st.session_state[done_key])
 status = "✅" if current in st.session_state[done_key] else "⬜"
