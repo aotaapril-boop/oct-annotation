@@ -14,6 +14,7 @@ import threading
 import ssl
 import socket
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build as gapi_build
@@ -459,6 +460,42 @@ def load_annotation(image_name, annotator):
     """Load annotation from cache (fetched once per session)."""
     return _load_all_annotations(annotator).get(image_name, {})
 
+@st.cache_resource(show_spinner=False)
+def _save_lock():
+    return threading.Lock()
+
+@contextmanager
+def _one_save_at_a_time():
+    """保存を1件ずつにする。
+
+    Save を続けて2回押すと保存が2つ同時に走り、どちらも「この画像の行はまだ無い」と
+    見て末尾に足すため、同じ画像が2行になることがあった（2026-12-28）。
+    前の保存が止まったままのときは、20秒で待つのをやめて先へ進む。
+    """
+    lock = _save_lock()
+    got = lock.acquire(timeout=20)
+    try:
+        yield
+    finally:
+        if got:
+            lock.release()
+
+def _upsert_row(ws, header, image_name, row):
+    """1画像1行で書く。その画像の行があれば上書きし、無ければ末尾に足す。"""
+    def write():
+        # 通信エラーでやり直すときも行を探すところから始める
+        # （前の回の書き込みが実は届いていた場合に、2行目を足さないため）。
+        rows = ws.get_all_values()
+        if not rows or not any(rows[0]):  # 作ったばかりのタブ
+            ws.update(range_name=f"A1:{chr(64 + len(header))}1", values=[header], value_input_option="RAW")
+        # 2行ある画像は、読み込みで使われる最後の行に書く
+        n = max((i for i, r in enumerate(rows, start=1) if i > 1 and r and r[0] == image_name), default=None)
+        if n:
+            ws.update(range_name=f"A{n}:{chr(64 + len(header))}{n}", values=[row], value_input_option="RAW")
+        else:
+            ws.append_row(row, value_input_option="RAW")
+    _api_call_with_retry(write)
+
 def save_annotation(data, image_name, annotator):
     """Save annotation to the annotator's Google Sheet (upsert)."""
     data["_meta"] = {
@@ -467,26 +504,10 @@ def save_annotation(data, image_name, annotator):
         "saved_at": datetime.now().isoformat(),
     }
     ws = _get_sheet(annotator)
-    all_values = _api_call_with_retry(lambda: ws.get_all_values())
-
-    target_row = None
-    for i, row_vals in enumerate(all_values):
-        if i == 0:
-            continue
-        if len(row_vals) >= 1 and row_vals[0] == image_name:
-            target_row = i + 1
-            break
-
     flat = flatten_to_row(data)
     row_data = [flat.get(h, "") for h in HEADER_ROW]
-
-    if target_row:
-        end_col = chr(64 + len(HEADER_ROW)) if len(HEADER_ROW) <= 26 else "T"
-        _api_call_with_retry(lambda: ws.update(
-            f"A{target_row}:{end_col}{target_row}", [row_data], value_input_option="RAW"
-        ))
-    else:
-        _api_call_with_retry(lambda: ws.append_row(row_data, value_input_option="RAW"))
+    with _one_save_at_a_time():
+        _upsert_row(ws, HEADER_ROW, image_name, row_data)
 
     # Update local cache
     ann_cache_key = f"_ann_cache_{annotator}"
@@ -520,29 +541,20 @@ def load_flags(annotator):
     if cache_key not in st.session_state:
         ws = _flag_tab(annotator)
         rows = _api_call_with_retry(lambda: ws.get_all_values()) if ws else []
-        st.session_state[cache_key] = {r[0] for r in rows[1:] if len(r) > 1 and r[1]}
+        last = {r[0]: r[1] for r in rows[1:] if len(r) > 1}  # 書き込みと同じく、最後の行を使う
+        st.session_state[cache_key] = {name for name, flag in last.items() if flag}
     return st.session_state[cache_key]
 
 def save_flag(image_name, annotator, on):
     """フラグを付ける・外す。読影の行には触らない。"""
-    ws = _flag_tab(annotator)
-    if ws is None:
-        book = _get_sheet(annotator).spreadsheet
-        ws = _api_call_with_retry(lambda: book.add_worksheet(FLAG_TAB, rows=500, cols=len(FLAG_HEADER)))
-        st.session_state[f"_flag_ws_{annotator}"] = ws
-    rows = _api_call_with_retry(lambda: ws.get_all_values())
-    if not rows or rows[0][:1] != FLAG_HEADER[:1]:
-        _api_call_with_retry(lambda: ws.update(
-            range_name="A1:C1", values=[FLAG_HEADER], value_input_option="RAW"
-        ))
-    row = [image_name, "1" if on else "", datetime.now().isoformat()]
-    n = next((i for i, r in enumerate(rows, start=1) if i > 1 and r and r[0] == image_name), None)
-    if n:
-        _api_call_with_retry(lambda: ws.update(
-            range_name=f"A{n}:C{n}", values=[row], value_input_option="RAW"
-        ))
-    else:
-        _api_call_with_retry(lambda: ws.append_row(row, value_input_option="RAW"))
+    with _one_save_at_a_time():
+        ws = _flag_tab(annotator)
+        if ws is None:
+            book = _get_sheet(annotator).spreadsheet
+            ws = _api_call_with_retry(lambda: book.add_worksheet(FLAG_TAB, rows=500, cols=len(FLAG_HEADER)))
+            st.session_state[f"_flag_ws_{annotator}"] = ws
+        _upsert_row(ws, FLAG_HEADER, image_name,
+                    [image_name, "1" if on else "", datetime.now().isoformat()])
     if on:
         load_flags(annotator).add(image_name)
     else:
