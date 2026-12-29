@@ -926,6 +926,19 @@ POS_TO_NEG = {
 }
 
 
+def add_retinal_thickening(loc_findings):
+    """tractional に印があれば、retinal thickening にもいつも印を付ける（2026-12-29 ユーザー決定）。
+    Auto Generate / Save 時に呼ぶ。loc_findings をその場で書き換え、印を足したら True を返す。
+    """
+    added = False
+    for loc_data in loc_findings.values():
+        for finds in loc_data.values():
+            if "tractional thickening" in finds and "retinal thickening" not in finds:
+                finds.insert(finds.index("tractional thickening"), "retinal thickening")
+                added = True
+    return added
+
+
 def reconcile_annotation(loc_findings, neg_checked, l2, mgmt):
     """入力内容の整合を取る（Auto Generate / Save 時に呼ぶ）。
     フォーム化で入力中はリアルタイム連動しないため、確定時にまとめて補正する。
@@ -1384,7 +1397,12 @@ def render_category(label, categories, prefix, saved_data):
         saved_cat = saved_data.get(cat_name, [])
         checked = []
         for fi, f in enumerate(cat_findings):
-            if grid.checkbox(f, value=(f in saved_cat), key=f"{K}{prefix}_{cat_name}_{fi}"):
+            key, on = f"{K}{prefix}_{cat_name}_{fi}", f in saved_cat
+            if f == "retinal thickening" and st.session_state.pop(rt_added_key, False):
+                # Auto Generate / Save で足した印を画面にも出す。
+                # session_state から入れるときは、value= と重ならないように外しておく。
+                st.session_state[key], on = True, False
+            if grid.checkbox(f, value=on, key=key):
                 checked.append(f)
         data[cat_name] = checked
     return data
@@ -1423,6 +1441,9 @@ _saved_l2   = _saved_l2v if _saved_l2v in l2_opts else "normal"
 _saved_mgmtv = saved.get("L3_mgmt", saved.get("L4_mgmt", "no abnormality"))
 _saved_mgmt = _saved_mgmtv if _saved_mgmtv in mgmt_opts else "no abnormality"
 _saved_neg  = saved.get("L1_neg", saved.get("L2_neg", NEG_FINDINGS))
+
+# retinal thickening の印を自動で足した画像の目印（render_category で画面に出す）。
+rt_added_key = f"{K}rt_added"
 
 # Auto Generate の整合結果（pending）があれば最優先で反映。
 pending_key = f"{K}pending"
@@ -1518,6 +1539,9 @@ def build_data(neg, l2v, mgmtv, cap):
         "L3_mgmt": mgmtv,
         "caption": cap,
     }
+
+if (do_generate or do_save or do_next) and add_retinal_thickening(loc_findings):
+    st.session_state[rt_added_key] = True
 
 if do_generate:
     # 陽性↔陰性の矛盾解消・L2/L3補正をしてからキャプション生成
