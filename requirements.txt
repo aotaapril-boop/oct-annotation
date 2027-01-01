@@ -1,10 +1,62 @@
-streamlit>=1.50.0
-google-api-python-client>=2.100.0
-google-auth>=2.23.0
-gspread>=5.12.0,<7.0.0
-Pillow>=10.0.0
+# 2027-01-02: 二次読影の途中で画面や動きが変わらないように、すべての部品の版を固定した。
+# Streamlit Cloud は起動のたびに部品を入れ直すので、固定しないと途中で新しい版に変わる。
+# 上げるのは二次読影が終わってから。1つずつではなく全部を組み直し、試験を通してから反映する。
+# Python 3.14（Cloud と同じ）で、この組み合わせのまま試験済み。
+streamlit==1.69.0
+google-api-python-client==2.204.1
+google-auth==2.63.7
+gspread==6.2.1
+Pillow==13.0.0
 # Streamlit Cloud は Python 3.14 環境。pyarrow 25.0.1 は Cloud 側が
 # "known segfault" と判定して毎回 24.0.0 へ差し替えており、その入れ替えが
 # 起動時のネイティブクラッシュ (malloc corrupted / プロセス強制終了) の
-# 一因になっていた。最初から 24 系を指定して差し替え自体を起こさせない。
-pyarrow>=24.0.0,<25.0.0
+# 一因になっていた。最初から 24.0.0 を指定して差し替え自体を起こさせない。
+pyarrow==24.0.0
+# ここから下は、上の部品が中で使っている部品
+altair==6.4.0
+anyio==4.16.0
+attrs==26.1.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+cryptography==51.0.1
+google-api-core==2.46.2
+google-auth-httplib2==0.4.4
+google-auth-oauthlib==1.6.0
+googleapis-common-protos==1.76.0
+h11==0.16.0
+httplib2==0.32.1
+idna==3.22
+itsdangerous==2.2.0
+jinja2==3.1.6
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+markupsafe==3.0.4
+narwhals==2.31.0
+numpy==2.5.5
+oauthlib==4.0.1
+opentelemetry-api==1.46.2
+packaging==26.4
+pandas==3.1.2
+proto-plus==1.29.0
+protobuf==7.37.1
+pyasn1==0.6.5
+pyasn1-modules==0.4.2
+pycparser==3.12
+pydeck==0.9.4
+pyparsing==3.3.4
+python-dateutil==4.0.0
+python-multipart==0.0.37
+referencing==0.37.0
+requests==2.34.2
+requests-oauthlib==2.0.0
+rpds-py==2026.12.2
+starlette==1.11.2
+typing-extensions==4.16.0
+tzdata==2026.6
+uritemplate==4.2.0
+urllib3==2.8.1
+uvicorn==0.58.0
+watchdog==7.1.1
+websockets==17.4
