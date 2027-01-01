@@ -81,6 +81,7 @@ st.markdown(f"""
 .st-key-nav_row [data-testid="stNumberInputContainer"] {{ height: 28px; }}
 .st-key-nav_row input {{ padding: 0 0.3rem; text-align: center; }}
 .st-key-nav_row button p, .st-key-nav_row input {{ font-size: 0.875rem; }}
+.st-key-btn_flag button[kind="primary"]:disabled {{ background: #ff4b4b; border-color: #ff4b4b; color: #fff; opacity: 0.6; }}
 .st-key-flag_row {{ gap: 0.2rem 0.6rem !important; }}
 .st-key-flag_row [data-testid="stCheckbox"] {{ margin-bottom: 0; }}
 .block-container {{ padding-top: 2.5rem; padding-bottom: 0rem; }}
@@ -105,6 +106,7 @@ hr {{ margin-top: 0.2rem !important; margin-bottom: 0.2rem !important; }}
 }}
 [data-testid="stRadio"] > div {{ margin-top: -0.5rem; }}
 .fovea-block {{ background-color: #f0f4ff; border-radius: 8px; padding: 0.5rem 0.8rem; margin-bottom: 0.3rem; }}
+.mode-note {{ background: #e8f1fb; color: #16324f; border-radius: 6px; padding: 0.4rem 0.7rem; font-size: 0.875rem; }}
 .extrafovea-block {{ background-color: #fff8f0; border-radius: 8px; padding: 0.5rem 0.8rem; margin-bottom: 0.3rem; }}
 /* === Mobile only === */
 @media (min-width: 768px) {{
@@ -210,9 +212,23 @@ ADD_SHEET_SUFFIX = "_add"
 # 元の GT シート（OCT_annotations_v2_GT）は書き換えない約束なので、GT では既存320枚も
 # その写しが入っている GT_add で読み書きする。アプリを開いたときのアノテーターも GT（2026-12-27）。
 GT_ANNOTATOR = "GT"
+# 二次読影（2027-01-01）：追加の120枚を、一次読影（GT_add）の写しの上で直してもらう。
+# 一次読影と比べられるように「<名前>_2nd」のシートに保存し、GT_add は書き換えない。
+# このシートがフォルダにあれば、アプリは二次読影の画面で開く。
+SECOND_SUFFIX = "_2nd"
 
 def is_added_image(name):
     return name.startswith("Caption_")
+
+def is_second_reading(annotator):
+    return bool(annotator) and annotator.endswith(SECOND_SUFFIX)
+
+def annotator_label(annotator):
+    """選択欄に出す名前。"""
+    if not is_second_reading(annotator):
+        return annotator
+    who = annotator.removesuffix(SECOND_SUFFIX)
+    return "二次読影" if who == GT_ANNOTATOR else f"二次読影（{who}）"
 
 # キャプション比較レポート（compare_v5_19_retest_Recall）で使った40サンプル。
 # サイドバーのトグルで「この40枚のみ / 全画像」を切り替える。
@@ -435,6 +451,21 @@ def _get_sheet(annotator):
     st.session_state[cache_key] = ws
     return ws
 
+def is_locked(annotator):
+    """シートが保護されていて、アプリからは書き込めないとき True（読みに行くのはセッションで1回だけ）。
+
+    一次読影は Google スプレッドシートの「シートの保護」で固定する。保護そのものを見るので、
+    固定する・外すときにアプリを変える必要はない。
+    """
+    cache_key = f"_locked_{annotator}"
+    if cache_key not in st.session_state:
+        ws = _get_sheet(annotator)
+        ranges = _api_call_with_retry(lambda: ws.spreadsheet.list_protected_ranges(ws.id))
+        st.session_state[cache_key] = any(
+            not r.get("warningOnly") and not r.get("requestingUserCanEdit") for r in ranges
+        )
+    return st.session_state[cache_key]
+
 def _load_all_annotations(annotator):
     """Load all annotations from sheet into session_state cache."""
     cache_key = f"_ann_cache_{annotator}"
@@ -516,7 +547,11 @@ def save_annotation(data, image_name, annotator):
 
 def get_done_set(annotator):
     """Return set of image names that have been annotated."""
-    return set(_load_all_annotations(annotator).keys())
+    anns = _load_all_annotations(annotator)
+    if is_second_reading(annotator):
+        # 二次読影のシートには、最初から一次読影の写しが入っている。二次読影で保存した行だけを数える。
+        return {n for n, a in anns.items() if is_second_reading(a.get("_meta", {}).get("annotator"))}
+    return set(anns)
 
 # ─── フラグ（あとで確認） ────────────────────────────────────
 # 学習に使う読影の表に混ざらないよう、同じスプレッドシートの別タブに置く（2026-12-28）。
@@ -999,24 +1034,41 @@ _nav_slot = _img_slot.container(key="nav_row", horizontal=True, vertical_alignme
 # 画像のすぐ下：フラグを付けた画像だけを見返すチェック。フラグが1つもない間は何も出さない。
 _flag_slot = st.sidebar.container(key="flag_row", horizontal=True, vertical_alignment="center")
 
-# index= と session_state の併用は警告になるので、最初に出すセットはここで入れる。
-if "image_set" not in st.session_state:
-    st.session_state["image_set"] = ADD_SET_LABEL
+# アプリを開いたときのアノテーター。二次読影のシートがあれば二次読影、無ければ GT（2027-01-01）。
+# 二次読影では画像セットを選ばないので、選択欄（下の方）より先に決めておく。
+existing_annotators = list_annotators()
+_who = st.session_state.get("annotator_select")
+if existing_annotators and (_who not in existing_annotators
+                            or st.session_state.get("_annotators_shown") != existing_annotators):
+    # 一覧が変わっただけのときは、選んでいる名前を入れ直して、別の名前に切り替わらないようにする。
+    if _who not in existing_annotators:
+        _first = [n for n in existing_annotators if is_second_reading(n)] + [GT_ANNOTATOR, "default"]
+        _who = next((n for n in _first if n in existing_annotators), existing_annotators[0])
+    st.session_state["annotator_select"] = _who
+    st.session_state["_annotators_shown"] = existing_annotators
+IS_SECOND = is_second_reading(_who)
 
-# 既存の画像に戻すときは下の Image set で選ぶ（戻すボタンは 2026-12-27 に外した）。
-if st.session_state["image_set"] != ADD_SET_LABEL:
-    st.sidebar.button("🆕 追加120枚のみ表示", key="btn_show_add", type="primary",
-                      on_click=_set_image_set, args=(ADD_SET_LABEL,),
-                      use_container_width=True)
+if IS_SECOND:
+    image_set = ADD_SET_LABEL  # 二次読影は追加の120枚だけ
+else:
+    # index= と session_state の併用は警告になるので、最初に出すセットはここで入れる。
+    if "image_set" not in st.session_state:
+        st.session_state["image_set"] = ADD_SET_LABEL
 
-image_set = st.sidebar.radio(
-    "Image set",
-    ["40 subset", "All except 40", "All images", ADD_SET_LABEL],
-    key="image_set",
-    help="40 subset=対象40枚のみ／All except 40=全画像から40枚を除いた残り／All images=既存320枚／"
-         "追加画像=Caption生成の120枚。保存先は、追加画像のときと Annotator が GT のときは"
-         "「<アノテーター名>_add」のシート。",
-)
+    # 既存の画像に戻すときは下の Image set で選ぶ（戻すボタンは 2026-12-27 に外した）。
+    if st.session_state["image_set"] != ADD_SET_LABEL:
+        st.sidebar.button("🆕 追加120枚のみ表示", key="btn_show_add", type="primary",
+                          on_click=_set_image_set, args=(ADD_SET_LABEL,),
+                          use_container_width=True)
+
+    image_set = st.sidebar.radio(
+        "Image set",
+        ["40 subset", "All except 40", "All images", ADD_SET_LABEL],
+        key="image_set",
+        help="40 subset=対象40枚のみ／All except 40=全画像から40枚を除いた残り／All images=既存320枚／"
+             "追加画像=Caption生成の120枚。保存先は、追加画像のときと Annotator が GT のときは"
+             "「<アノテーター名>_add」のシート。",
+    )
 IS_ADD_SET = image_set == ADD_SET_LABEL
 if IS_ADD_SET:
     images_info = get_image_list(DRIVE_ADD_IMAGES_FOLDER_ID)
@@ -1110,21 +1162,13 @@ with st.sidebar.container(key="sb_width_js"):
 # 既存シートは選択式。テキスト入力のたびにシートが作られると、打鍵途中の名前
 # （例: "GT" を打つ途中の "G"/"GR"）や同時タブでの競合で空シートが増殖するため、
 # 作成は下の「Create」ボタンを押したときだけに限定する。
-existing_annotators = list_annotators()
-
+# 最初に選んでおく名前は、画像セットの前（上の方）で決めている。
 if not existing_annotators:
     st.sidebar.warning("No annotator sheets found.")
     annotator = None
 else:
-    if "annotator_select" not in st.session_state:
-        st.session_state["annotator_select"] = next(
-            (n for n in (GT_ANNOTATOR, "default") if n in existing_annotators), existing_annotators[0]
-        )
-    # 直前に作成した名前が一覧に無い場合（キャッシュ遅延）に備えて丸める
-    if st.session_state["annotator_select"] not in existing_annotators:
-        st.session_state["annotator_select"] = existing_annotators[0]
     annotator = st.sidebar.selectbox(
-        "Annotator", existing_annotators, key="annotator_select",
+        "Annotator", existing_annotators, key="annotator_select", format_func=annotator_label,
     )
 
 with st.sidebar.expander("➕ Add new annotator"):
@@ -1152,7 +1196,13 @@ if not annotator:
     st.warning("Create an annotator in the sidebar to start.")
     st.stop()
 
-if IS_ADD_SET or annotator == GT_ANNOTATOR:
+if IS_SECOND:
+    st.sidebar.markdown(
+        f"<div style='background:#1c5fa8;color:#fff;padding:4px 8px;border-radius:6px;"
+        f"font-weight:600;'>二次読影：保存先 {_sheet_name(annotator)}</div>",
+        unsafe_allow_html=True,
+    )
+elif IS_ADD_SET or annotator == GT_ANNOTATOR:
     # 追加画像は既存シートと混ぜない。GT は元のシートを書き換えない。
     annotator = f"{annotator}{ADD_SHEET_SUFFIX}"
     if IS_ADD_SET:
@@ -1179,6 +1229,12 @@ try:
     _anns = _load_all_annotations(annotator)
 except SheetNotFound:
     _anns = {}
+
+# 固定したシートは見るだけにする（入力欄とボタンを押せなくする）。
+try:
+    READ_ONLY = is_locked(annotator)
+except Exception:
+    READ_ONLY = False  # 確かめられなくても、保護されたシートへの保存は Google 側で止まる
 
 _quality_of = {
     img: normalize_quality(a.get("quality"))
@@ -1250,6 +1306,9 @@ if st.session_state.get("_filter_sig") != _filter_sig:
         st.session_state.idx = images.index(_prev_img)
     elif flag_only:
         st.session_state.idx = 0  # フラグ付きの最初の画像から
+    elif IS_SECOND:  # まだ見ていない最初の画像から（前回の続きから始められる）
+        _done = get_done_set(annotator)
+        st.session_state.idx = next((i for i, n in enumerate(images) if n not in _done), 0)
     st.session_state["_filter_sig"] = _filter_sig
 
 # 画像セット切替で件数が減ったとき、idx が範囲外にならないよう丸める
@@ -1317,7 +1376,7 @@ def _toggle_flag(image_name, who):
 
 # あとで確認したい画像に付けるフラグ。Save とは別で、押すとすぐ保存する。付いている間は色が付く。
 _nav_slot.button("フラグ", key="btn_flag", icon=":material/flag:", on_click=_toggle_flag, args=(current, annotator),
-                 type="primary" if current in _flags else "secondary")
+                 type="primary" if current in _flags else "secondary", disabled=READ_ONLY)
 if "_flag_error" in st.session_state:
     _img_slot.error(st.session_state.pop("_flag_error"))
 
@@ -1344,9 +1403,10 @@ with st.container(key="scroll_top_js"):
 try:
     img_bytes = download_image(image_ids[current])
     if is_added_image(current):
+        _color, _text = ("#1c5fa8", "二次読影（追加画像）") if IS_SECOND else ("#d9480f", "追加画像（Caption生成）")
         _img_slot.markdown(
-            "<div style='background:#d9480f;color:#fff;text-align:center;padding:3px;margin-bottom:0.6rem;"
-            "border-radius:6px;font-weight:700;'>追加画像（Caption生成）</div>",
+            f"<div style='background:{_color};color:#fff;text-align:center;padding:3px;margin-bottom:0.6rem;"
+            f"border-radius:6px;font-weight:700;'>{_text}</div>",
             unsafe_allow_html=True,
         )
     _img_slot.image(img_bytes, use_container_width=True)
@@ -1355,6 +1415,11 @@ except Exception as e:
 
 # Load saved annotation (from session cache — no API call per image)
 saved = load_annotation(current, annotator)
+if IS_SECOND and not saved:
+    # 二次読影のシートには120枚ぶんの一次読影が入っているので、無いのは読み込めていないとき。
+    # 空の入力欄を出すと、そのまま保存して一次読影の結果を消してしまうので、ここで止める。
+    st.error("一次読影の結果を読み込めませんでした。ページを再読み込みしてください。")
+    st.stop()
 
 # ─── Mobile: 情報バーのみ（画像はサイドバー側の1枚を使う） ───
 # 以前はここで同じ画像を base64 でHTMLに埋め込んでいたが、1描画あたり画像を
@@ -1362,11 +1427,22 @@ saved = load_annotation(current, annotator)
 # 起動直後のクラッシュ対策として埋め込みを廃止する。
 st.markdown(f"""
 <div class="mobile-oct-image" id="mobile-oct-image">
-    <div class="mobile-oct-info">{status} {idx+1}/{total} &mdash; {"【追加画像】" if is_added_image(current) else ""}{current} (done: {done_count})</div>
+    <div class="mobile-oct-info">{status} {idx+1}/{total} &mdash; {"【二次読影】" if IS_SECOND else "【追加画像】" if is_added_image(current) else ""}{current} (done: {done_count})</div>
 </div>
 """, unsafe_allow_html=True)
 
 # ─── Main area: annotation form (scrolls independently) ─────
+
+_note = ""
+if READ_ONLY:
+    _note = "このシートは固定してあるので、見るだけです。保存はできません。"
+    if annotator == f"{GT_ANNOTATOR}{ADD_SHEET_SUFFIX}":
+        _note = "一次読影は固定してあるので、見るだけです。二次読影をするときは、左の Annotator で「二次読影」を選んでください。"
+elif IS_SECOND:
+    _note = ("一次読影の結果が入っています。違うところを直して、<b>Save &amp; Next</b> を押してください。"
+             "直すところがなくても、押すと確認済み（✅）になります。迷った画像にはフラグを付けられます。")
+if _note:
+    st.markdown(f"<div class='mode-note'>{_note}</div>", unsafe_allow_html=True)
 
 # 入力はフォームにまとめる：チェックや選択を触っても再実行（Running）せず、
 # 送信ボタン（Auto Generate / Save / Save & Next）を押したときだけまとめて処理する。
@@ -1402,7 +1478,7 @@ def render_category(label, categories, prefix, saved_data):
                 # Auto Generate / Save で足した印を画面にも出す。
                 # session_state から入れるときは、value= と重ならないように外しておく。
                 st.session_state[key], on = True, False
-            if grid.checkbox(f, value=on, key=key):
+            if grid.checkbox(f, value=on, key=key, disabled=READ_ONLY):
                 checked.append(f)
         data[cat_name] = checked
     return data
@@ -1445,6 +1521,9 @@ _saved_neg  = saved.get("L1_neg", saved.get("L2_neg", NEG_FINDINGS))
 # retinal thickening の印を自動で足した画像の目印（render_category で画面に出す）。
 rt_added_key = f"{K}rt_added"
 
+# Auto Generate が最後に作った文。手で書き換えたかどうかを見分けるために覚えておく（二次読影の保存で使う）。
+gen_key = f"{K}gen_cap"
+
 # Auto Generate の整合結果（pending）があれば最優先で反映。
 pending_key = f"{K}pending"
 pending = st.session_state.pop(pending_key, None)
@@ -1460,11 +1539,18 @@ if pending:
 # Streamlitは「前の描画で表示されなかったkey付きwidgetのstate」を破棄するため、
 # 別画像へ移動して戻るとcap_key等が消える。その場合ここで保存値から復元する。
 # 既に存在する（＝同じ画像で編集中）ときは setdefault が何もしないので入力は保持。
-st.session_state.setdefault(cap_key, _saved_cap)
-st.session_state.setdefault(l2_key, _saved_l2)
-st.session_state.setdefault(mgmt_key, _saved_mgmt)
-for i, n in enumerate(NEG_FINDINGS):
-    st.session_state.setdefault(_neg_key(i), (n in _saved_neg))
+# 別の画像から移ってきたときは必ず入れる。Save & Next のすぐあとに戻ると、消える途中の
+# state が残っていて setdefault では入らず、空の欄になることがあった（2027-01-01）。
+_arrived = st.session_state.get("_form_shown", K) != K
+st.session_state["_form_shown"] = K
+for _key, _value in {
+    cap_key: _saved_cap, l2_key: _saved_l2, mgmt_key: _saved_mgmt,
+    **{_neg_key(i): (n in _saved_neg) for i, n in enumerate(NEG_FINDINGS)},
+}.items():
+    if _arrived and not pending:
+        st.session_state[_key] = _value
+    else:
+        st.session_state.setdefault(_key, _value)
 
 # スキャン情報（B-scan / Location）の選択UIは廃止。
 # ただし保存スキーマ・過去データ互換のため、変数は保存値（無ければ空）で保持する。
@@ -1479,7 +1565,7 @@ with annot_form:
     quality = st.radio(
         "**Quality**", QUALITY_OPTS,
         index=QUALITY_OPTS.index(saved_quality),
-        horizontal=True, key=f"{K}qual",
+        horizontal=True, key=f"{K}qual", disabled=READ_ONLY,
         help="Excellent: 網膜表層〜網膜色素上皮が明瞭で構造評価が可能／"
              "Acceptable: 一部に評価困難な領域があるが全体として構造評価可能／"
              "Poor: 大部分で評価困難で構造評価ができない（所見は生成されません）",
@@ -1504,30 +1590,30 @@ with annot_form:
     neg_grid = option_grid("Negative", "short")
     neg_checked = []
     for i, n in enumerate(NEG_FINDINGS):
-        if neg_grid.checkbox(n, key=_neg_key(i)):
+        if neg_grid.checkbox(n, key=_neg_key(i), disabled=READ_ONLY):
             neg_checked.append(n)
 
     st.markdown("---")
 
     st.markdown("**L2. Abnormality**")
     l2 = st.radio("l2", l2_opts, key=l2_key,
-                  horizontal=True, label_visibility="collapsed")
+                  horizontal=True, label_visibility="collapsed", disabled=READ_ONLY)
 
     st.markdown("**L3. Management**")
     mgmt = st.radio("l3", mgmt_opts, key=mgmt_key,
-                    horizontal=True, label_visibility="collapsed")
+                    horizontal=True, label_visibility="collapsed", disabled=READ_ONLY)
 
     st.markdown("---")
     st.markdown("**Caption**")
     # Auto Generate はキャプションの上に単独で置く（押すと整合＋生成してキャプションに反映）
-    do_generate = st.form_submit_button("Auto Generate", use_container_width=True)
+    do_generate = st.form_submit_button("Auto Generate", use_container_width=True, disabled=READ_ONLY)
     caption = st.text_area("Caption", key=cap_key,
-                           height=300, label_visibility="collapsed")
+                           height=300, label_visibility="collapsed", disabled=READ_ONLY)
 
     # 保存ボタン（キャプションの下）
     b_save, b_next = st.columns(2)
-    do_save = b_save.form_submit_button("Save", type="primary", use_container_width=True)
-    do_next = b_next.form_submit_button("Save & Next ▶", use_container_width=True)
+    do_save = b_save.form_submit_button("Save", type="primary", use_container_width=True, disabled=READ_ONLY)
+    do_next = b_next.form_submit_button("Save & Next ▶", use_container_width=True, disabled=READ_ONLY)
 
 # ── 送信後の処理（フォームの外）：整合を取ってから生成／保存 ──
 def build_data(neg, l2v, mgmtv, cap):
@@ -1543,6 +1629,17 @@ def build_data(neg, l2v, mgmtv, cap):
 if (do_generate or do_save or do_next) and add_retinal_thickening(loc_findings):
     st.session_state[rt_added_key] = True
 
+if IS_SECOND and (do_generate or do_save or do_next):
+    # 「あり」だった所見の印を外したら、対になる陰性所見（IRF なら no IRF）に印を付ける。
+    # そのままだと「あり」にも「なし」にも印が無い所見ができる。付けた印を手で外したときは、付け直さない。
+    _now = {f for finds in loc_findings[UNIFIED_LOC_KEY].values() for f in finds}
+    _was = {f for finds in saved_unified.values() for f in finds}
+    _given = st.session_state.setdefault(f"{K}neg_given", set())
+    _given -= {neg for pos, neg in POS_TO_NEG.items() if pos in _now}
+    _add = {neg for pos, neg in POS_TO_NEG.items() if pos in _was - _now} - _given
+    _given |= _add
+    neg_checked = [n for n in NEG_FINDINGS if n in neg_checked or n in _add]
+
 if do_generate:
     # 陽性↔陰性の矛盾解消・L2/L3補正をしてからキャプション生成
     neg2, l2b, mgmt2, _ = reconcile_annotation(loc_findings, neg_checked, l2, mgmt)
@@ -1555,13 +1652,24 @@ if do_generate:
     st.session_state[pending_key] = {
         "caption": new_cap, "l2": l2b, "mgmt": mgmt2, "neg": neg2,
     }
+    st.session_state[gen_key] = new_cap
     st.rerun()
 
 if do_save or do_next:
     neg2, l2b, mgmt2, _ = reconcile_annotation(loc_findings, neg_checked, l2, mgmt)
+    new_data = build_data(neg2, l2b, mgmt2, caption)
+    if IS_SECOND:
+        # 二次読影は一次読影の文が入った状態から始まる。印だけを直して保存しても文が古いまま
+        # 残らないように、手で書き換えていない文は、いまの印に合わせて作り直す。
+        if caption == st.session_state.get(gen_key) or caption == _saved_cap == generate_caption(saved):
+            new_data["caption"] = generate_caption(new_data)
     with st.spinner("Saving to Google Sheets..."):
-        save_annotation(build_data(neg2, l2b, mgmt2, caption), current, annotator)
+        save_annotation(new_data, current, annotator)
         st.session_state[done_key].add(current)
+    if IS_SECOND and not do_next:  # 整えた内容を画面にも出す
+        st.session_state[pending_key] = {
+            "caption": new_data["caption"], "l2": l2b, "mgmt": mgmt2, "neg": neg2,
+        }
     if do_next:
         st.session_state.idx = min(total - 1, idx + 1)
         # jump_key はここでは触らない（widget生成後のため）。
