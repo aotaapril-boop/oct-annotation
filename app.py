@@ -1440,7 +1440,7 @@ if READ_ONLY:
         _note = "一次読影は固定してあるので、見るだけです。二次読影をするときは、左の Annotator で「二次読影」を選んでください。"
 elif IS_SECOND:
     _note = ("一次読影の結果が入っています。修正後、<b>Save &amp; Next</b> を押してください。"
-             "直すところがなくても、押すと確認済み（✅）になります。フラグを付けると後からソートできます。")
+             "直すところがなくても、押すと確認済み（✅）になります。フラグを付けると後から絞り込めます。")
 if _note:
     st.markdown(f"<div class='mode-note'>{_note}</div>", unsafe_allow_html=True)
 
